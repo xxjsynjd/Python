@@ -596,6 +596,28 @@ def lighten(rgb, f=0.45):
     return tuple(min(255, int(c + (255 - c) * f)) for c in rgb)
 
 
+# 描边/发光八方向偏移
+STROKE_DIRS = [(dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy]
+
+
+def parse_strokes(raw):
+    """解析描边/发光层列表；每层 {type: stroke|glow, color, width}。非法项回退默认。"""
+    out = []
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        typ = item.get("type", "stroke")
+        if typ not in ("stroke", "glow"):
+            typ = "stroke"
+        col = parse_color(item.get("color"))
+        try:
+            w = float(item.get("width", 2))
+        except (TypeError, ValueError):
+            w = 2.0
+        out.append({"type": typ, "color": col, "width": max(0.0, min(w, 20.0))})
+    return out
+
+
 def _text_bbox(font, text):
     return font.getbbox(text)
 
@@ -712,11 +734,14 @@ def draw_current_h(canvas, cx, y_center, text, font,
                    star_squash=0.72, star_turn=0.0,
                    star_flight_ratio=0.30,
                    star_color=STAR_DEFAULT_COLOR,
-                   star_fade_in=1.5, star_fade_out=3.0, total_sec=0.0):
+                   star_fade_in=1.5, star_fade_out=3.0,
+                   strokes=None, total_sec=0.0):
     """横排当前句；anim=bounce 逐字/整词弹跳，anim=star 酷狗式星星弹跳+字形下压。"""
     n = len(text)
     if n == 0:
         return
+    strokes = parse_strokes(strokes)
+    stroke_pad = int(max((s["width"] for s in strokes), default=0)) + 2
     widths = [_char_w(font, ch) for ch in text]
 
     # 按宽度贪心分行，记录每行的原字符索引（英文单词整体不拆）
@@ -801,7 +826,7 @@ def draw_current_h(canvas, cx, y_center, text, font,
             is_sung = cur_sec >= cs
         col = hl_col if is_sung else base_col
 
-        pad_c = int(ch_h) + 8
+        pad_c = int(ch_h) + 8 + stroke_pad
         cw_i = int(cw * sx) + pad_c * 2
         ch_i = int(ch_h * sy) + pad_c * 2
         cimg = Image.new("RGBA", (cw_i, ch_i), (0, 0, 0, 0))
@@ -809,6 +834,19 @@ def draw_current_h(canvas, cx, y_center, text, font,
         ox = pad_c - bbox[0]
         oy = pad_c - bbox[1]
         cd.text((ox + 2, oy + 2), ch, font=font, fill=shadow_col)
+        # 多层描边/发光（列表顺序从下到上）
+        for st in strokes:
+            w = int(round(st["width"]))
+            if w <= 0:
+                continue
+            sc = st["color"]
+            if st["type"] == "glow":
+                alpha, radius = 110, w + 1
+            else:
+                alpha, radius = 255, w
+            for dx, dy in STROKE_DIRS:
+                cd.text((ox + dx * radius, oy + dy * radius), ch,
+                        font=font, fill=(sc[0], sc[1], sc[2], alpha))
         cd.text((ox, oy), ch, font=font, fill=col)
 
         if abs(sx - 1.0) > 1e-3 or abs(sy - 1.0) > 1e-3:
@@ -959,7 +997,8 @@ def draw_lyrics(canvas, cx, cy, lyrics, char_times_map, cur_sec,
                 star_squash=0.72, star_turn=0.0, star_flight=0.16,
                 star_flight_ratio=0.30, star_r=11,
                 star_color=STAR_DEFAULT_COLOR,
-                star_fade_in=1.5, star_fade_out=3.0, total_sec=0.0):
+                star_fade_in=1.5, star_fade_out=3.0,
+                strokes=None, total_sec=0.0):
     if not lyrics:
         return
     times = [t for t, _ in lyrics]
@@ -1047,7 +1086,8 @@ def draw_lyrics(canvas, cx, cy, lyrics, char_times_map, cur_sec,
                                star_flight_ratio=star_flight_ratio,
                                star_r=star_r, star_color=star_color,
                                star_fade_in=star_fade_in,
-                               star_fade_out=star_fade_out, total_sec=total_sec)
+                               star_fade_out=star_fade_out,
+                               strokes=strokes, total_sec=total_sec)
             else:
                 col = COL_PAST if i < idx else COL_FUTURE
                 draw_line_h(canvas, x, y, text, font_other,
@@ -1064,7 +1104,8 @@ def draw_lyrics(canvas, cx, cy, lyrics, char_times_map, cur_sec,
                                star_flight_ratio=star_flight_ratio,
                                star_r=star_r, star_color=star_color,
                                star_fade_in=star_fade_in,
-                               star_fade_out=star_fade_out, total_sec=total_sec)
+                               star_fade_out=star_fade_out,
+                               strokes=strokes, total_sec=total_sec)
             else:
                 col = COL_PAST if i < idx else COL_FUTURE
                 draw_line_h(canvas, x, y, text, font_other,
@@ -1168,6 +1209,7 @@ def render(lyrics, char_times_map, total_sec, cfg, out_path):
                             star_color=cfg.get("star_color", STAR_DEFAULT_COLOR),
                             star_fade_in=cfg.get("star_fade_in", 1.5),
                             star_fade_out=cfg.get("star_fade_out", 3.0),
+                            strokes=cfg.get("strokes"),
                             total_sec=total_sec)
             proc.stdin.write(canvas.convert("RGB").tobytes("raw", "RGB"))
             if i % report == 0:
@@ -1362,6 +1404,7 @@ def main():
         star_r=a.star_size,
         star_color=parse_color(a.star_color) if a.star_color else STAR_DEFAULT_COLOR,
         star_fade_in=a.star_fade_in, star_fade_out=a.star_fade_out,
+        strokes=[],
         fatal_error=no_lyrics,
     )
 
@@ -1378,6 +1421,8 @@ def main():
                 cfg[ck] = st[mk]
         if "color" in st:
             cfg["star_color"] = parse_color(st["color"])
+        if "strokes" in marks:
+            cfg["strokes"] = parse_strokes(marks["strokes"])
 
     print(f"[4/4] 渲染 {int(total_sec * a.fps)} 帧 → {out_path}",
           file=sys.stderr)

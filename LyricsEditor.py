@@ -51,6 +51,48 @@ def _default_star():
     }
 
 
+# 描边/发光层宽度范围（px）
+_STROKE_W_MIN, _STROKE_W_MAX = 1, 10
+
+
+def _default_stroke():
+    return {"type": "stroke", "color": "#ff0000", "width": 3}
+
+
+def _norm_stroke(item):
+    """归一化单层描边/发光；非法项回退默认。"""
+    if not isinstance(item, dict):
+        return _default_stroke()
+    typ = item.get("type", "stroke")
+    if typ not in ("stroke", "glow"):
+        typ = "stroke"
+    col = _hex(parse_color(item.get("color")))
+    try:
+        w = float(item.get("width", 3))
+    except (TypeError, ValueError):
+        w = 3.0
+    w = max(_STROKE_W_MIN, min(_STROKE_W_MAX, w))
+    return {"type": typ, "color": col, "width": w}
+
+
+def _norm_strokes(raw):
+    return [_norm_stroke(x) for x in (raw or [])]
+
+
+def _valid_hex(s):
+    """校验 #RRGGBB / RRGGBB，返回小写 #rrggbb；非法返回 None。"""
+    if not s:
+        return None
+    s = s.strip().lstrip("#")
+    if len(s) == 6:
+        try:
+            int(s, 16)
+            return "#" + s.lower()
+        except ValueError:
+            return None
+    return None
+
+
 # 旋转角度档位：0=不转，其余为 72° 五重对称倍数
 _TURN_STEPS = [0, 72, 144, 216, 288, 360]
 
@@ -187,8 +229,240 @@ def _draw_box(stdscr, top, bottom, left, right):
     stdscr.addch(bottom, right, curses.ACS_LRCORNER)
 
 
+def _strokes_page(stdscr, strokes):
+    """描边/发光多层子页面；就地修改 strokes，返回是否有改动。"""
+    curses.curs_set(1)
+    sel = 0
+    mode = "view"        # view / count / color / width
+    reorder = False
+    buf = ""
+    msg = ""
+    SL = 14              # 滑块总长
+    hits = []            # (zone, row_y, x0, x1)
+
+    def clamp_sel():
+        nonlocal sel
+        sel = 0 if not strokes else max(0, min(sel, len(strokes) - 1))
+
+    def slider(w):
+        pos = round((w - _STROKE_W_MIN) /
+                    (_STROKE_W_MAX - _STROKE_W_MIN) * (SL - 1))
+        return "-" * pos + "○" + "-" * (SL - 1 - pos)
+
+    while True:
+        stdscr.erase()
+        h, w = stdscr.getmaxyx()
+        hits.clear()
+        stdscr.addstr(0, 0, "描边/发光效果（作用于歌词文字）  Esc/F 返回",
+                      curses.A_BOLD)
+
+        # 首行：层数
+        cnt = len(strokes)
+        y = 2
+        head = "层数: "
+        count_txt = f"{head}{cnt}"
+        stdscr.addstr(y, 2, count_txt, curses.color_pair(3))
+        hits.append(("count", y, 2, 2 + _text_w(count_txt)))
+        if mode == "count":
+            stdscr.addstr(y, 2 + _text_w(head), buf or "_", curses.A_UNDERLINE)
+
+        hy = 4
+        stdscr.addstr(hy, 2, "#  ↕  -  类型  色块 颜色      粗细  滑块",
+                      curses.A_DIM)
+
+        for i, st in enumerate(strokes):
+            ry = hy + 1 + i
+            if ry >= h - 3:
+                break
+            mark = ">" if i == sel else " "
+            typ = "发光" if st["type"] == "glow" else "描边"
+            col = st["color"]
+            wd = st["width"]
+            x = 2
+            stdscr.addstr(ry, x, mark,
+                          curses.A_BOLD if i == sel else 0)
+            x += 2
+            stdscr.addstr(ry, x, "↕", curses.color_pair(6))
+            hits.append(("reorder", ry, x, x + 1))
+            x += 3
+            stdscr.addstr(ry, x, "-", curses.color_pair(1))
+            hits.append(("del", ry, x, x + 1))
+            x += 3
+            stdscr.addstr(ry, x, typ, curses.color_pair(3))
+            hits.append(("type", ry, x, x + _text_w(typ)))
+            x += _text_w(typ) + 2
+            stdscr.addstr(ry, x, "██", curses.A_REVERSE)
+            hits.append(("color", ry, x, x + 2))
+            x += 4
+            hexs = col
+            stdscr.addstr(ry, x, hexs, curses.color_pair(4))
+            hits.append(("color", ry, x, x + _text_w(hexs)))
+            x += _text_w(hexs) + 2
+            wtxt = f"{wd:g}"
+            attr = curses.A_UNDERLINE if mode == "width" and i == sel else 0
+            stdscr.addstr(ry, x, wtxt, attr)
+            hits.append(("width", ry, x, x + _text_w(wtxt)))
+            x += _text_w(wtxt) + 2
+            stdscr.addstr(ry, x, slider(wd), curses.color_pair(7))
+            hits.append(("slider", ry, x, x + SL))
+
+        ty = h - 2
+        if mode == "count":
+            tip = "输入层数数字，回车确认，Esc 取消"
+        elif mode == "color":
+            tip = "输入 #RRGGBB 十六进制颜色，回车确认，Esc 取消"
+        elif mode == "width":
+            tip = f"输入粗细 {_STROKE_W_MIN}-{_STROKE_W_MAX}，回车确认，Esc 取消"
+        elif reorder:
+            tip = "排序中：↑↓ 移动该层，回车确认"
+        else:
+            tip = "↑↓ 选层  回车排序  t 类型  点击色块/数字编辑  - 删除  Esc 返回"
+        if msg:
+            tip = msg
+        stdscr.addstr(ty, 2, tip[:w - 3], curses.color_pair(3))
+        stdscr.refresh()
+
+        ch = stdscr.getch()
+        msg = ""
+
+        if ch == curses.KEY_MOUSE:
+            try:
+                _id, mx, my, _bz, _bs = curses.getmouse()
+            except curses.error:
+                continue
+            hit = None
+            for zone, ry, x0, x1 in hits:
+                if ry == my and x0 <= mx < x1:
+                    hit = (zone, ry, x0, x1)
+                    break
+            if hit is None:
+                continue
+            zone, ry, x0, x1 = hit
+            row = ry - (hy + 1)
+            if zone == "count":
+                mode = "count"
+                buf = str(cnt)
+                continue
+            if not (0 <= row < len(strokes)):
+                continue
+            sel = row
+            if zone == "del":
+                del strokes[row]
+                clamp_sel()
+                mode, reorder = "view", False
+                msg = "已删除一层"
+            elif zone == "reorder":
+                reorder = not reorder
+                mode = "view"
+            elif zone == "type":
+                st = strokes[sel]
+                st["type"] = "glow" if st["type"] == "stroke" else "stroke"
+            elif zone == "color":
+                mode = "color"
+                buf = strokes[sel]["color"].lstrip("#")
+            elif zone == "width":
+                mode = "width"
+                buf = f"{strokes[sel]['width']:g}"
+            elif zone == "slider":
+                frac = (mx - x0) / max(1, SL - 1)
+                v = _STROKE_W_MIN + frac * (_STROKE_W_MAX - _STROKE_W_MIN)
+                strokes[sel]["width"] = round(
+                    max(_STROKE_W_MIN, min(_STROKE_W_MAX, v)))
+            continue
+
+        # 退出（仅查看态）
+        if ch in (27, ord("f"), ord("F")) and mode == "view" and not reorder:
+            return True
+
+        if mode == "count":
+            if ch in (10, 13):
+                try:
+                    n = max(0, min(12, int(buf)))
+                except ValueError:
+                    msg = "层数须为整数"
+                    mode = "view"
+                    continue
+                while len(strokes) < n:
+                    strokes.append(_default_stroke())
+                del strokes[n:]
+                clamp_sel()
+                mode = "view"
+                msg = f"层数 {n}"
+            elif ch in (8, 127, curses.KEY_BACKSPACE):
+                buf = buf[:-1]
+            elif 48 <= ch <= 57:
+                buf += chr(ch)
+            elif ch == 27:
+                mode = "view"
+            continue
+
+        if mode == "color":
+            if ch in (10, 13):
+                v = _valid_hex(buf)
+                if v:
+                    strokes[sel]["color"] = v
+                    mode = "view"
+                    msg = "颜色已更新"
+                else:
+                    msg = "颜色非法，须为 #RRGGBB"
+            elif ch in (8, 127, curses.KEY_BACKSPACE):
+                buf = buf[:-1]
+            elif ((48 <= ch <= 57) or (97 <= ch <= 102)
+                  or (65 <= ch <= 70)) and len(buf) < 6:
+                buf += chr(ch)
+            elif ch == 27:
+                mode = "view"
+            continue
+
+        if mode == "width":
+            if ch in (10, 13):
+                try:
+                    v = float(buf)
+                    v = max(_STROKE_W_MIN, min(_STROKE_W_MAX, v))
+                    strokes[sel]["width"] = v
+                    mode = "view"
+                    msg = f"粗细 {v:g}"
+                except ValueError:
+                    msg = "粗细须为数字"
+            elif ch in (8, 127, curses.KEY_BACKSPACE):
+                buf = buf[:-1]
+            elif (48 <= ch <= 57) or ch == 46:
+                buf += chr(ch)
+            elif ch == 27:
+                mode = "view"
+            continue
+
+        # view 模式
+        if ch == curses.KEY_UP:
+            if reorder and sel > 0:
+                strokes[sel - 1], strokes[sel] = strokes[sel], strokes[sel - 1]
+                sel -= 1
+            elif sel > 0:
+                sel -= 1
+        elif ch == curses.KEY_DOWN:
+            if reorder and sel < len(strokes) - 1:
+                strokes[sel + 1], strokes[sel] = strokes[sel], strokes[sel + 1]
+                sel += 1
+            elif sel < len(strokes) - 1:
+                sel += 1
+        elif ch in (10, 13):
+            if strokes:
+                reorder = not reorder
+        elif ch in (ord("t"), ord("T")):
+            if strokes:
+                st = strokes[sel]
+                st["type"] = "glow" if st["type"] == "stroke" else "stroke"
+        elif ch in (ord("-"), ord("x"), ord("X")):
+            if strokes:
+                del strokes[sel]
+                clamp_sel()
+                msg = "已删除一层"
+        elif ch == curses.KEY_RESIZE:
+            continue
+
+
 def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
-               audio_path, lyrics, model="base", lang="zh", fps=30.0):
+               strokes, audio_path, lyrics, model="base", lang="zh", fps=30.0):
     curses.curs_set(1)
     stdscr.keypad(True)
     curses.mouseinterval(0)
@@ -267,6 +541,7 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             "anim": anim,
             "ease_out": bool(ease_out),
             "star": dict(star),
+            "strokes": [dict(s) for s in strokes],
             "lines": [{"text": ln["text"], "words": ln["words"]}
                       for ln in lines],
         }
@@ -444,6 +719,13 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
         dirty = True
         msg = f"AI 分析完成，已打点 {n_marked} 个词"
 
+    def act_open_strokes():
+        nonlocal dirty, msg
+        changed = _strokes_page(stdscr, strokes)
+        if changed:
+            dirty = True
+            msg = "描边/发光已调整"
+
     def act_save():
         save()
         nonlocal msg
@@ -613,6 +895,7 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             ("fi-", "淡入-(5)", act_fadein_down),
             ("fo+", "淡出+(8)", act_fadeout_up),
             ("fo-", "淡出-(7)", act_fadeout_down),
+            ("strokes", f"描边({len(strokes)}层)(f)", act_open_strokes),
             ("save", "保存(s)", act_save),
             ("quit", "退出(q)", act_quit),
         ]
@@ -705,6 +988,8 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             act_stop()
         elif ch == ord("i"):
             act_ai()
+        elif ch in (ord("f"), ord("F")):
+            act_open_strokes()
         elif ch in (ord("m"), ord("M")):
             act_anim()
         elif ch in (ord("e"), ord("E")):
@@ -758,10 +1043,11 @@ def run_editor(audio_path, lyrics, marks_path, marks=None,
             if k in st:
                 star[k] = st[k]
         star["color"] = _hex(parse_color(star["color"]))
+    strokes = _norm_strokes(marks.get("strokes") if marks else None)
     player = Player(audio_path, total_sec)
     print(f"  编辑器: {len(lines)} 行, 打点表 {marks_path}", file=sys.stderr)
     curses.wrapper(_main_loop, lines, player, marks_path, anim, ease_out, star,
-                   audio_path, lyrics, model=model, lang=lang, fps=fps)
+                   strokes, audio_path, lyrics, model=model, lang=lang, fps=fps)
 
 
 def _cli():
