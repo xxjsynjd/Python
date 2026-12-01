@@ -643,7 +643,8 @@ def draw_current_h(canvas, cx, y_center, text, font,
                    align="center", max_w=None,
                    anim="bounce", ease_out=False,
                    star_flight=0.16, star_arc=20.0, star_r=11,
-                   star_squash=0.72, star_rotate=120.0, star_fade=0.18):
+                   star_squash=0.72, star_turn=360.0,
+                   star_fade_in=1.5, star_fade_out=3.0, total_sec=0.0):
     """横排当前句；anim=bounce 逐字/整词弹跳，anim=star 酷狗式星星弹跳+字形下压。"""
     n = len(text)
     if n == 0:
@@ -750,7 +751,7 @@ def draw_current_h(canvas, cx, y_center, text, font,
         paste_y = char_cy_layer - cimg.height / 2 + dy
         layer.alpha_composite(cimg, (int(paste_x), int(paste_y)))
 
-    # 星星：当前词入场淡入 + 旋转；上一词出场淡出
+    # 星星：跟随当前词跳跃 + 按词时长旋转；全局开头淡入 / 结尾淡出（仅星星，文字不透明）
     if anim == "star" and cur_wi >= 0 and words:
         def word_center(wi):
             idxs = [k for k in range(n) if char_widx[k] == wi]
@@ -766,15 +767,31 @@ def draw_current_h(canvas, cx, y_center, text, font,
             prev_wi -= 1
         prev = word_center(prev_wi) if prev_wi >= 0 else None
         sd = ImageDraw.Draw(layer)
-        rot = -90.0 + cur_sec * star_rotate  # 连续旋转角（度）
 
-        def _draw_star(x, y, alpha, rot_angle):
-            if alpha <= 4:
+        # 全局淡入淡出：开头 star_fade_in 秒淡入，结尾 star_fade_out 秒淡出
+        alpha = 255.0
+        if total_sec and total_sec > 0:
+            if cur_sec < star_fade_in:
+                alpha *= max(0.0, cur_sec / star_fade_in)
+            remain = total_sec - cur_sec
+            if remain < star_fade_out:
+                alpha *= max(0.0, remain / star_fade_out)
+
+        # 旋转：按当前词时长分配角度（词越长转得越慢）；五重对称，star_turn 取 72° 倍数
+        if cur_wi + 1 < len(w_cs) and w_cs[cur_wi + 1] is not None:
+            dur_w = max(1e-3, w_cs[cur_wi + 1] - w_cs[cur_wi])
+        else:
+            dur_w = max(1e-3, bounce_dur)
+        q = min(max((cur_sec - w_cs[cur_wi]) / dur_w, 0.0), 1.0)
+        rot = -90.0 + (cur_wi + q) * star_turn
+
+        def _draw_star(x, y, a, rot_angle):
+            if a <= 4:
                 return
             pts = star_polygon(x, y, star_r, rot=rot_angle)
-            a = int(max(0, min(255, alpha)))
-            sd.polygon(pts, fill=(255, 214, 88, a),
-                       outline=(255, 240, 180, a))
+            aa = int(max(0, min(255, a)))
+            sd.polygon(pts, fill=(255, 214, 88, aa),
+                       outline=(255, 240, 180, aa))
 
         if cur:
             cxx, cyy = cur
@@ -787,16 +804,7 @@ def draw_current_h(canvas, cx, y_center, text, font,
             else:
                 sx, sy = cxx, cyy
             star_y = sy - font.size * 0.95
-            ain = min(dt / 0.10, 1.0) if dt > 0 else 0.0  # 入场淡入
-            _draw_star(sx, star_y, 255 * ain, rot)
-
-        # 上一词星星出场淡出：当前词开始后 star_fade 内 255→0
-        if prev and prev_wi >= 0 and w_cs[cur_wi] is not None:
-            since_cur = cur_sec - w_cs[cur_wi]
-            if 0 <= since_cur < star_fade:
-                px, py = prev
-                a_out = 255 * (1.0 - since_cur / star_fade)
-                _draw_star(px, py - font.size * 0.95, a_out, rot)
+            _draw_star(sx, star_y, alpha, rot)
 
     if align == "center":
         layer_x = cx - layer_w / 2
@@ -874,7 +882,8 @@ def draw_lyrics(canvas, cx, cy, lyrics, char_times_map, cur_sec,
                 scroll_threshold=0.85, scroll_ease="smoothstep",
                 align="center", layout="stack", arrange="h",
                 stagger=60, max_w=None, anim="bounce", ease_out=False,
-                star_squash=0.72, star_rotate=120.0, star_fade=0.18):
+                star_squash=0.72, star_turn=360.0,
+                star_fade_in=1.5, star_fade_out=3.0, total_sec=0.0):
     if not lyrics:
         return
     times = [t for t, _ in lyrics]
@@ -957,9 +966,9 @@ def draw_lyrics(canvas, cx, cy, lyrics, char_times_map, cur_sec,
                                COL_NOW_BASE, COL_NOW_HL, COL_SHADOW,
                                bounce_scale, bounce_dur, align, max_w,
                                anim=anim, ease_out=ease_out,
-                               star_squash=star_squash,
-                               star_rotate=star_rotate,
-                               star_fade=star_fade)
+                               star_squash=star_squash, star_turn=star_turn,
+                               star_fade_in=star_fade_in,
+                               star_fade_out=star_fade_out, total_sec=total_sec)
             else:
                 col = COL_PAST if i < idx else COL_FUTURE
                 draw_line_h(canvas, x, y, text, font_other,
@@ -971,9 +980,9 @@ def draw_lyrics(canvas, cx, cy, lyrics, char_times_map, cur_sec,
                                COL_NOW_BASE, COL_NOW_HL, COL_SHADOW,
                                bounce_scale, bounce_dur, align, max_w,
                                anim=anim, ease_out=ease_out,
-                               star_squash=star_squash,
-                               star_rotate=star_rotate,
-                               star_fade=star_fade)
+                               star_squash=star_squash, star_turn=star_turn,
+                               star_fade_in=star_fade_in,
+                               star_fade_out=star_fade_out, total_sec=total_sec)
             else:
                 col = COL_PAST if i < idx else COL_FUTURE
                 draw_line_h(canvas, x, y, text, font_other,
@@ -1070,8 +1079,10 @@ def render(lyrics, char_times_map, total_sec, cfg, out_path):
                             anim=cfg.get("anim", "bounce"),
                             ease_out=cfg.get("ease_out", False),
                             star_squash=cfg.get("star_squash", 0.72),
-                            star_rotate=cfg.get("star_rotate", 120.0),
-                            star_fade=cfg.get("star_fade", 0.18))
+                            star_turn=cfg.get("star_turn", 360.0),
+                            star_fade_in=cfg.get("star_fade_in", 1.5),
+                            star_fade_out=cfg.get("star_fade_out", 3.0),
+                            total_sec=total_sec)
             proc.stdin.write(canvas.convert("RGB").tobytes("raw", "RGB"))
             if i % report == 0:
                 print(f"\r渲染中… {i * 100 // n_frames:3d}%",
@@ -1113,10 +1124,12 @@ def main():
                     help="星星模式：字被砸下后慢速回弹（缓动出点 ease-out）")
     ap.add_argument("--star-squash", type=float, default=0.72,
                     help="星星模式下压程度：当前词被压到的最低纵向缩放 0.3~1.0，越小越扁（默认 0.72）")
-    ap.add_argument("--star-rotate", type=float, default=120.0,
-                    help="星星旋转速度（度/秒，默认 120；0 为不旋转）")
-    ap.add_argument("--star-fade", type=float, default=0.18,
-                    help="星星出场淡出时长（秒，默认 0.18）")
+    ap.add_argument("--star-turn", type=float, default=360.0,
+                    help="星星每词旋转角度（度，默认 360；五重对称建议取 72 的倍数），转速随词时长自适应")
+    ap.add_argument("--star-fade-in", type=float, default=1.5,
+                    help="星星开头淡入时长（秒，默认 1.5；仅星星，文字不透明）")
+    ap.add_argument("--star-fade-out", type=float, default=3.0,
+                    help="星星结尾淡出时长（秒，默认 3.0，距唱完该时长整体淡出）")
     ap.add_argument("--font", default=None, help="中文字体路径")
     ap.add_argument("--font-size-cur", type=int, default=52, help="当前高亮行字号（px）")
     ap.add_argument("--font-size-other", type=int, default=36, help="其它行字号（px）")
@@ -1249,8 +1262,8 @@ def main():
         stagger=a.stagger,
         width_ratio=a.width_ratio,
         anim=a.anim, ease_out=a.star_ease_out,
-        star_squash=a.star_squash, star_rotate=a.star_rotate,
-        star_fade=a.star_fade,
+        star_squash=a.star_squash, star_turn=a.star_turn,
+        star_fade_in=a.star_fade_in, star_fade_out=a.star_fade_out,
         fatal_error=no_lyrics,
     )
 
