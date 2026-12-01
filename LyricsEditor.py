@@ -17,6 +17,8 @@ LyricsEditor.py —— 终端歌词/节拍编辑器（curses，鼠标 + 键盘�
   - `m` 动画 bounce/star；`e` 星星缓动出点
   - `c` 颜色 `t` 旋转 `=/-` 大小 `1/2` 下压 `3/4` 过渡
     `5/6` 淡入 `7/8` 淡出
+  - `Ctrl+B` 粗体、`Ctrl+I` 斜体、`Ctrl+U` 下划线（按钮上标 `^B/^I/^U`；
+    终端里 `Ctrl+I` 与 Tab 同码，按 Tab 也会触发斜体）
 - ``s`` 保存打点表并退出；``q`` 放弃退出
 
 由 ``LyricsDisplayAI.py -m`` 调用，也可独立运行：
@@ -36,6 +38,12 @@ from LyricsDisplayAI import (split_words, save_marks, load_marks,
                              parse_color, align_words_with_whisper,
                              collapse_to_words, LAYOUT_ALIGNS,
                              LAYOUT_ARRANGES)
+
+# 样式快捷键：Ctrl+B / Ctrl+I / Ctrl+U（curses 控制码）
+# 注意：Ctrl+I 在终端与 Tab 同为 ASCII 9，无法区分；按 Tab 也会触发斜体。
+CTRL_B = ord("B") & 0x1F   # 2
+CTRL_I = ord("I") & 0x1F   # 9（= Tab）
+CTRL_U = ord("U") & 0x1F   # 21
 
 
 def _hex(rgb):
@@ -1081,9 +1089,9 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             ("fi-", "淡入-(5)", act_fadein_down),
             ("fo+", "淡出+(8)", act_fadeout_up),
             ("fo-", "淡出-(7)", act_fadeout_down),
-            ("bold", f"B{'●' if style['bold'] else '○'}(b)", act_toggle_bold),
-            ("italic", f"I{'●' if style['italic'] else '○'}(g)", act_toggle_italic),
-            ("underline", f"U{'●' if style['underline'] else '○'}(u)", act_toggle_underline),
+            ("bold", f"B{'●' if style['bold'] else '○'}(^B)", act_toggle_bold),
+            ("italic", f"I{'●' if style['italic'] else '○'}(^I)", act_toggle_italic),
+            ("underline", f"U{'●' if style['underline'] else '○'}(^U)", act_toggle_underline),
             ("strokes", f"描边({len(strokes)}层)(f)", act_open_strokes),
             ("save", "保存(s)", act_save),
             ("quit", "退出(q)", act_quit),
@@ -1185,11 +1193,11 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             act_ai()
         elif ch in (ord("f"), ord("F")):
             act_open_strokes()
-        elif ch in (ord("b"), ord("B")):
+        elif ch == CTRL_B:
             act_toggle_bold()
-        elif ch in (ord("g"), ord("G")):
+        elif ch == CTRL_I:
             act_toggle_italic()
-        elif ch in (ord("u"), ord("U")):
+        elif ch == CTRL_U:
             act_toggle_underline()
         elif ch in (ord("m"), ord("M")):
             act_anim()
