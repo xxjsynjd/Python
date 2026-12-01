@@ -175,7 +175,7 @@ def _norm_layout(raw):
     if raw.get("arrange") in LAYOUT_ARRANGES:
         d["arrange"] = raw["arrange"]
     try:
-        g = float(raw["line_gap"])
+        g = float(raw.get("line_gap"))
         d["line_gap"] = max(0.8, min(3.0, g))
     except (TypeError, ValueError):
         pass
@@ -194,6 +194,17 @@ def _valid_hex(s):
         except ValueError:
             return None
     return None
+
+
+def _valid_hex_list(text):
+    """从文本提取全部 #RRGGBB / RRGGBB，返回合法小写 hex 列表。"""
+    import re
+    out = []
+    for m in re.findall(r"#?[0-9a-fA-F]{6}", str(text)):
+        v = _valid_hex(m)
+        if v:
+            out.append(v)
+    return out
 
 
 # 旋转角度档位：0=不转，其余为 72° 五重对称倍数
@@ -332,9 +343,10 @@ def _draw_box(stdscr, top, bottom, left, right):
     stdscr.addch(bottom, right, curses.ACS_LRCORNER)
 
 
-def _font_page(stdscr, style, effects):
+def _font_page(stdscr, style, effects, layout):
     """Word 风格字体对话框：标签0 字体属性(粗/斜/下划/删除线/颜色)，
-    标签1 文本效果(阴影/映像倒影/发光)。就地修改 style/effects，返回是否改动。"""
+    标签1 文本效果(阴影/映像倒影/发光)，标签2 Markdown 源码视图。
+    就地修改 style/effects/layout，返回是否改动。"""
     curses.curs_set(1)
     tab = 0
     sel = 0
@@ -407,11 +419,59 @@ def _font_page(stdscr, style, effects):
         effects[g][k] = round(
             max(lo, min(hi, effects[g][k] + step * d)), 2)
 
+    align_lbl = {"left": "左", "center": "中", "right": "右"}
+    arrange_lbl = {"h": "横排", "v": "竖排", "h-stagger": "横交错",
+                   "v-stagger": "竖交错"}
+
+    def md_source():
+        L = ["# 字体属性 (text_style)",
+             f"- 粗体: {'**粗体**' if style['bold'] else '粗体(关)'}",
+             f"- 斜体: {'*斜体*' if style['italic'] else '斜体(关)'}",
+             f"- 下划线: {'<u>下划线</u>' if style['underline'] else '下划线(关)'}",
+             f"- 删除线: {'~~删除线~~' if style['strike'] else '删除线(关)'}",
+             f"- 字体颜色: {style['color'] or '默认'}",
+             "",
+             "# 文本效果 (text_effects)"]
+        sh = effects["shadow"]
+        L.append(f"- 阴影: {'开' if sh['on'] else '关'} 距离{sh['distance']:g} "
+                 f"模糊{sh['blur']:g} 不透明{sh['opacity']} {sh['color']}")
+        rf = effects["reflection"]
+        L.append(f"- 映像: {'开' if rf['on'] else '关'} 不透明{rf['opacity']} "
+                 f"距离{rf['distance']:g} 缩放{rf['scale']:.1f}")
+        gl = effects["glow"]
+        L.append(f"- 发光: {'开' if gl['on'] else '关'} 大小{gl['size']:g} "
+                 f"不透明{gl['opacity']} {gl['color']}")
+        L += ["", "# 排版 (layout)",
+              f"- 对齐: {align_lbl[layout['align']]}",
+              f"- 排列: {arrange_lbl[layout['arrange']]}",
+              f"- 行距: {layout['line_gap']:.2f}"]
+        return L
+
+    def parse_md(text):
+        """从 Markdown 行内标记解析字体属性回写 style；返回是否改动。"""
+        changed = False
+        bold = "**" in text
+        italic = "*" in text.replace("**", "")
+        strike = "~~" in text
+        underline = "<u>" in text
+        for key, val in (("bold", bold), ("italic", italic),
+                         ("strike", strike), ("underline", underline)):
+            if style[key] != val:
+                style[key] = val
+                changed = True
+        cols = [c for c in _valid_hex_list(text)]
+        if cols:
+            c = cols[-1]
+            if style["color"] != c:
+                style["color"] = c
+                changed = True
+        return changed
+
     while True:
         stdscr.erase()
         h, w = stdscr.getmaxyx()
         hits.clear()
-        tabs = ["字体属性", "文本效果"]
+        tabs = ["字体属性", "文本效果", "Markdown"]
         tx = 2
         for ti, t in enumerate(tabs):
             lab = f"[{t}]"
@@ -421,20 +481,34 @@ def _font_page(stdscr, style, effects):
             tx += _text_w(lab) + 2
         stdscr.addstr(0, max(tx, w - 12), "Esc 返回", curses.color_pair(3))
 
-        rws = rows()
-        for i, item in enumerate(rws):
-            y = 2 + i
-            if tab == 0:
-                key, name = item
-                txt = prop_label(key, name)
-            else:
-                g, k, name = item[0], item[1], item[2]
-                txt = eff_label(g, k, name)
-            attr = curses.A_BOLD if i == sel else curses.color_pair(4)
-            stdscr.addstr(y, 2, txt, attr)
-            hits.append(("row", i, y, 2, 2 + _text_w(txt)))
+        if tab == 2:
+            md = md_source()
+            for i, line in enumerate(md):
+                y = 2 + i
+                attr = curses.A_BOLD if line.startswith("#") else curses.color_pair(4)
+                try:
+                    stdscr.addstr(y, 2, line[:w - 3], attr)
+                except curses.error:
+                    pass
+            rws = md
+        else:
+            rws = rows()
+            for i, item in enumerate(rws):
+                y = 2 + i
+                if tab == 0:
+                    key, name = item
+                    txt = prop_label(key, name)
+                else:
+                    g, k, name = item[0], item[1], item[2]
+                    txt = eff_label(g, k, name)
+                attr = curses.A_BOLD if i == sel else curses.color_pair(4)
+                stdscr.addstr(y, 2, txt, attr)
+                hits.append(("row", i, y, 2, 2 + _text_w(txt)))
 
-        tip = ("←→ 切换标签/数值增减  ↑↓ 选择  回车/点击 切换  Esc 返回")
+        if tab == 2:
+            tip = "Markdown 源码视图：**粗** *斜* ~~删~~ <u>下划</u> #颜色  ←→ 切标签  Esc 返回"
+        else:
+            tip = "Tab/←→ 切换标签  ↑↓ 选择  回车/点击 切换  Esc 返回"
         stdscr.addstr(h - 2, 2, (msg or tip)[:w - 3], curses.color_pair(3))
         stdscr.refresh()
 
@@ -464,24 +538,31 @@ def _font_page(stdscr, style, effects):
 
         if ch == 27:
             return True
-        if ch == curses.KEY_LEFT:
+        if ch == 9:  # Tab 循环切换标签
+            tab = (tab + 1) % 3
+            sel = 0
+        elif ch == curses.KEY_LEFT:
             if tab == 1:
                 adj_num(sel, -1)
             else:
-                tab = 0
+                tab = (tab - 1) % 3
                 sel = 0
         elif ch == curses.KEY_RIGHT:
             if tab == 1:
                 adj_num(sel, +1)
             else:
-                tab = 1
+                tab = (tab + 1) % 3
                 sel = 0
         elif ch == curses.KEY_UP:
             sel = (sel - 1) % len(rws)
         elif ch == curses.KEY_DOWN:
             sel = (sel + 1) % len(rws)
         elif ch in (10, 13):
-            activate(sel)
+            if tab == 2:
+                if parse_md("\n".join(md_source())):
+                    msg = "已按 Markdown 标记解析回灌"
+            else:
+                activate(sel)
         elif ch == curses.KEY_RESIZE:
             continue
 
@@ -1104,7 +1185,7 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
 
     def act_open_font():
         nonlocal dirty, msg
-        changed = _font_page(stdscr, style, effects)
+        changed = _font_page(stdscr, style, effects, layout)
         if changed:
             dirty = True
             msg = "字体/文本效果已调整"
