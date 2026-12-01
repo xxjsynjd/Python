@@ -22,7 +22,7 @@ import subprocess
 import sys
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
 # av 19 裁剪版不认 metadata_errors：包装 av.open 剥掉该参数，兼容 faster-whisper 解码
 try:
@@ -965,6 +965,32 @@ def draw_current_h(canvas, cx, y_center, text, font,
         gm = Image.new("L", cimg.size, 0)
         ImageDraw.Draw(gm).text((ox, oy), ch, font=font, fill=255)
         gm_arr = np.asarray(gm)
+        # 文本效果：阴影 / 发光（逐字底层叠加；映像倒影在整句层处理）
+        sh = effects["shadow"]
+        if sh["on"]:
+            off = int(round(sh["distance"]))
+            sm = _mask_dilate(gm_arr, max(1, int(sh["blur"])))
+            sm_img = Image.fromarray(sm, "L").filter(
+                ImageFilter.GaussianBlur(max(0.5, sh["blur"])))
+            sa = np.asarray(sm_img).astype(np.float64) * sh["opacity"] / 255.0
+            if off:
+                sa = np.roll(sa, off, axis=0)
+            sc = parse_color(sh["color"])
+            slay = np.zeros((cimg.size[1], cimg.size[0], 4), dtype=np.uint8)
+            slay[..., 0], slay[..., 1], slay[..., 2] = sc
+            slay[..., 3] = sa.astype(np.uint8)
+            cimg.alpha_composite(Image.fromarray(slay, "RGBA"))
+        gl = effects["glow"]
+        if gl["on"]:
+            gm2 = _mask_dilate(gm_arr, max(1, int(gl["size"])))
+            gi = Image.fromarray(gm2, "L").filter(
+                ImageFilter.GaussianBlur(max(0.5, gl["size"])))
+            ga = np.asarray(gi).astype(np.float64) * gl["opacity"] / 255.0
+            gc = parse_color(gl["color"])
+            glay = np.zeros((cimg.size[1], cimg.size[0], 4), dtype=np.uint8)
+            glay[..., 0], glay[..., 1], glay[..., 2] = gc
+            glay[..., 3] = ga.astype(np.uint8)
+            cimg.alpha_composite(Image.fromarray(glay, "RGBA"))
         for st in strokes:
             w = int(round(st["width"]))
             if w <= 0:
@@ -1091,6 +1117,22 @@ def draw_current_h(canvas, cx, y_center, text, font,
         layer_x = cx - layer_w + pad
     canvas.alpha_composite(layer, (int(layer_x),
                                    int(y_center - layer_h / 2)))
+
+    # 映像（倒影）：整句垂直翻转，自上而下渐隐，贴在主层下方
+    rf = effects["reflection"]
+    if rf["on"]:
+        refl = layer.transpose(Image.FLIP_TOP_BOTTOM)
+        if abs(rf["scale"] - 1.0) > 1e-3:
+            refl = refl.resize((max(1, int(refl.width * rf["scale"])),
+                                max(1, int(refl.height * rf["scale"]))),
+                               Image.BILINEAR)
+        grad = np.linspace(rf["opacity"], 0, refl.height)[:, None]
+        ra = np.asarray(refl).astype(np.float64)
+        ra[..., 3] = ra[..., 3] * grad / 255.0
+        refl = Image.fromarray(ra.astype(np.uint8), "RGBA")
+        refl_x = layer_x + (layer_w - refl.width) / 2
+        refl_y = y_center + layer_h / 2 + int(rf["distance"])
+        canvas.alpha_composite(refl, (int(refl_x), int(refl_y)))
 
 
 def draw_current_v(canvas, cx, cy_center, text, font,
