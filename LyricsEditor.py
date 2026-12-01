@@ -7,10 +7,13 @@ LyricsEditor.py —— 终端歌词/节拍编辑器（curses，鼠标 + 键盘�
 - 空格：按当前播放进度给当前词打点（保留原有打点，不清空）
 - 时间轴上排竖线 ``|`` 表示已打点；下排朝上三角 ``▲`` 表示当前播放进度
 - 底部按钮条可鼠标点击，也保留对应快捷键：
-  - ``i`` AI 自动分析：调用 Whisper 对齐，只在时间轴上生成词级打点，不渲染视频
-  - ``m`` 动画 bounce/star；``e`` 星星缓动出点
-  - ``c`` 颜色 ``t`` 旋转 ``=/-`` 大小 ``1/2`` 下压 ``3/4`` 过渡
-    ``5/6`` 淡入 ``7/8`` 淡出
+  - `,` 上一个点 `.` 下一个点（跳到最近已打点词并定位）
+  - `[` 后退一帧 `]` 前进一帧（按 fps 刮擦 seek）
+  - 空格 / `＋` 当前词打点；`d` / `－` 删除当前词打点
+  - `i` AI 自动分析：调用 Whisper 对齐，只在时间轴上生成词级打点，不渲染视频
+  - `m` 动画 bounce/star；`e` 星星缓动出点
+  - `c` 颜色 `t` 旋转 `=/-` 大小 `1/2` 下压 `3/4` 过渡
+    `5/6` 淡入 `7/8` 淡出
 - ``s`` 保存打点表并退出；``q`` 放弃退出
 
 由 ``LyricsDisplayAI.py -m`` 调用，也可独立运行：
@@ -176,7 +179,7 @@ def _draw_box(stdscr, top, bottom, left, right):
 
 
 def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
-               audio_path, lyrics, model="base", lang="zh"):
+               audio_path, lyrics, model="base", lang="zh", fps=30.0):
     curses.curs_set(1)
     stdscr.keypad(True)
     curses.mouseinterval(0)
@@ -216,6 +219,33 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             cur_line -= 1
             cur_word = max(0, len(lines[cur_line]["words"]) - 1)
 
+    frame_dur = 1.0 / max(fps, 1.0)
+
+    def _flat_words():
+        """展开为 [(line_i, word_i, t), ...]，按歌词顺序。"""
+        arr = []
+        for li, ln in enumerate(lines):
+            for wi, wd in enumerate(ln["words"]):
+                arr.append((li, wi, wd["t"]))
+        return arr
+
+    def _goto_point(direction):
+        """跳到上一个 / 下一个已打点词并 seek 到该点；找不到则不动。"""
+        nonlocal cur_line, cur_word
+        arr = _flat_words()
+        cur_idx = next((idx for idx, (li, wi, _) in enumerate(arr)
+                        if li == cur_line and wi == cur_word), None)
+        if cur_idx is None:
+            return
+        j = cur_idx + direction
+        while 0 <= j < len(arr):
+            li, wi, t = arr[j]
+            if t is not None:
+                cur_line, cur_word = li, wi
+                player.seek(t)
+                return
+            j += direction
+
     def save():
         data = {
             "version": 1,
@@ -244,6 +274,34 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
 
     def act_stop():
         player.stop()
+
+    def act_prev_point():
+        _goto_point(-1)
+
+    def act_next_point():
+        _goto_point(1)
+
+    def act_frame_back():
+        player.seek(player.cur_sec() - frame_dur)
+
+    def act_frame_fwd():
+        player.seek(player.cur_sec() + frame_dur)
+
+    def act_add_point():
+        nonlocal dirty, msg
+        if lines[cur_line]["words"]:
+            lines[cur_line]["words"][cur_word]["t"] = player.cur_sec()
+            dirty = True
+            msg = (f"已打点 [{_fmt_t(player.cur_sec())}] "
+                   f"{lines[cur_line]['words'][cur_word]['w']}")
+
+    def act_del_point():
+        nonlocal dirty, msg
+        wd = lines[cur_line]["words"][cur_word] if lines[cur_line]["words"] else None
+        if wd is not None and wd["t"] is not None:
+            wd["t"] = None
+            dirty = True
+            msg = "已删除当前词打点"
 
     def act_anim():
         nonlocal anim
@@ -474,15 +532,21 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
                 x += ww + 1
 
         bar1 = [
+            ("prev_point", "◀上点(,)", act_prev_point),
+            ("frame_back", "◀◀退帧([)", act_frame_back),
+            ("frame_fwd", "▶▶进帧(])", act_frame_fwd),
+            ("next_point", "▶下点(.)", act_next_point),
             ("play", f"{'暂停' if player.playing else '播放'}(a)", act_play_pause),
             ("stop", "归零(r)", act_stop),
+            ("add", "＋加点(空格)", act_add_point),
+            ("del", "－删点(d)", act_del_point),
             ("ai", "AI分析(i)", act_ai),
+        ]
+        bar2 = [
             ("anim", f"动画:{mode_txt}(m)", act_anim),
             ("ease", f"缓出:{ease_txt}(e)", act_ease),
             ("color", f"颜色:{color_name()}(c)", act_color),
             ("turn", f"旋转:{star['turn']:.0f}°(t)", act_turn),
-        ]
-        bar2 = [
             ("r+", "大小+(=)", act_r_up),
             ("r-", "大小-(-)", act_r_down),
             ("sq+", "下压+(2)", act_squash_up),
@@ -565,6 +629,16 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             if cur_line > 0:
                 cur_line -= 1
                 clamp_word()
+        elif ch == ord(","):
+            act_prev_point()
+        elif ch == ord("."):
+            act_next_point()
+        elif ch == ord("["):
+            act_frame_back()
+        elif ch == ord("]"):
+            act_frame_fwd()
+        elif ch in (ord("d"), ord("D")):
+            act_del_point()
         elif ch in (ord("a"), ord("A")):
             act_play_pause()
         elif ch in (ord("r"), ord("R")):
@@ -613,7 +687,7 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
 
 def run_editor(audio_path, lyrics, marks_path, marks=None,
                anim="bounce", ease_out=False, lang="zh", total_sec=0.0,
-               model="base"):
+               model="base", fps=30.0):
     lines = _build_lines(lyrics, marks)
     star = _default_star()
     if marks:
@@ -627,7 +701,7 @@ def run_editor(audio_path, lyrics, marks_path, marks=None,
     player = Player(audio_path, total_sec)
     print(f"  编辑器: {len(lines)} 行, 打点表 {marks_path}", file=sys.stderr)
     curses.wrapper(_main_loop, lines, player, marks_path, anim, ease_out, star,
-                   audio_path, lyrics, model=model, lang=lang)
+                   audio_path, lyrics, model=model, lang=lang, fps=fps)
 
 
 def _cli():
@@ -640,6 +714,8 @@ def _cli():
                     action="store_true")
     ap.add_argument("--model", default="base", help="Whisper 模型尺寸")
     ap.add_argument("--lang", default="zh", help="语言代码")
+    ap.add_argument("--fps", type=float, default=30.0,
+                    help="刮擦步进帧率（默认 30，一帧 = 1/fps 秒）")
     a = ap.parse_args()
 
     lyrics = load_lyrics(a.input, a.lrc)
@@ -659,7 +735,7 @@ def _cli():
 
     run_editor(a.input, lyrics, marks_path, marks=marks,
                anim=a.anim, ease_out=a.star_ease_out,
-               lang=a.lang, total_sec=total_sec, model=a.model)
+               lang=a.lang, total_sec=total_sec, model=a.model, fps=a.fps)
 
 
 if __name__ == "__main__":

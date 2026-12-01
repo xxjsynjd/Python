@@ -1272,7 +1272,8 @@ def main():
         LyricsEditor.run_editor(a.input, lyrics, marks_path,
                                 marks=marks, anim=a.anim,
                                 ease_out=a.star_ease_out, lang=a.lang,
-                                total_sec=total_sec, model=a.model)
+                                total_sec=total_sec, model=a.model,
+                                fps=a.fps)
         return
 
     char_times_map = {}
