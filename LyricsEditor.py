@@ -352,6 +352,7 @@ def _font_page(stdscr, style, effects, layout):
     sel = 0
     msg = ""
     hits = []
+    live_md = False
 
     preset_hex = ["#%02x%02x%02x" % rgb for _, rgb in STAR_COLOR_PRESETS]
     prop_rows = [("bold", "粗体"), ("italic", "斜体"),
@@ -467,6 +468,19 @@ def _font_page(stdscr, style, effects, layout):
                 changed = True
         return changed
 
+    def _md_plain_attr(line):
+        """把一行 Markdown 拆成纯文本与 curses 预览属性。"""
+        bold = "**" in line
+        underline = "<u>" in line
+        plain = line.replace("**", "").replace("~~", "")
+        plain = plain.replace("<u>", "").replace("</u>", "").replace("*", "")
+        attr = curses.color_pair(4)
+        if bold:
+            attr |= curses.A_BOLD
+        if underline:
+            attr |= curses.A_UNDERLINE
+        return plain, attr
+
     while True:
         stdscr.erase()
         h, w = stdscr.getmaxyx()
@@ -490,7 +504,30 @@ def _font_page(stdscr, style, effects, layout):
                     stdscr.addstr(y, 2, line[:w - 3], attr)
                 except curses.error:
                     pass
-            rws = md
+            chk_y = 2 + len(md) + 1
+            chk_lab = ("[x] " if live_md else "[ ] ") + "实时 Markdown 渲染"
+            chk_attr = curses.A_BOLD if sel == len(md) else curses.color_pair(4)
+            try:
+                stdscr.addstr(chk_y, 2, chk_lab, chk_attr)
+            except curses.error:
+                pass
+            hits.append(("chk", len(md), chk_y, 2, 2 + _text_w(chk_lab)))
+            if live_md:
+                py = chk_y + 1
+                try:
+                    stdscr.addstr(py, 2, "── 实时预览 ──", curses.color_pair(3))
+                except curses.error:
+                    pass
+                for line in md:
+                    plain, attr = _md_plain_attr(line)
+                    if not plain.strip():
+                        continue
+                    py += 1
+                    try:
+                        stdscr.addstr(py, 4, plain[:w - 5], attr)
+                    except curses.error:
+                        pass
+            rws = md + ["__chk__"]
         else:
             rws = rows()
             for i, item in enumerate(rws):
@@ -506,7 +543,7 @@ def _font_page(stdscr, style, effects, layout):
                 hits.append(("row", i, y, 2, 2 + _text_w(txt)))
 
         if tab == 2:
-            tip = "Markdown 源码视图：**粗** *斜* ~~删~~ <u>下划</u> #颜色  ←→ 切标签  Esc 返回"
+            tip = "Markdown 源码：**粗** *斜* ~~删~~ <u>下划</u> #颜色  ↓ 到复选框回车开启实时渲染  Tab 切标签  Esc 返回"
         else:
             tip = "Tab/←→ 切换标签  ↑↓ 选择  回车/点击 切换  Esc 返回"
         stdscr.addstr(h - 2, 2, (msg or tip)[:w - 3], curses.color_pair(3))
@@ -531,6 +568,9 @@ def _font_page(stdscr, style, effects, layout):
             if zone == "tab":
                 tab = a
                 sel = 0
+                continue
+            if zone == "chk":
+                live_md = not live_md
                 continue
             sel = a
             activate(sel)
@@ -559,7 +599,9 @@ def _font_page(stdscr, style, effects, layout):
             sel = (sel + 1) % len(rws)
         elif ch in (10, 13):
             if tab == 2:
-                if parse_md("\n".join(md_source())):
+                if sel == len(md_source()):
+                    live_md = not live_md
+                elif parse_md("\n".join(md_source())):
                     msg = "已按 Markdown 标记解析回灌"
             else:
                 activate(sel)
