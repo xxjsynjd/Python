@@ -144,17 +144,45 @@ def render(stop_code, detail="", url=BSOD_URL, stream=None):
 
 
 def _excepthook(exc_type, exc_value, _tb):
-    # 正常退出 / 中断不走蓝屏，保留默认行为
-    if issubclass(exc_type, (SystemExit, KeyboardInterrupt)):
+    # 中断(Ctrl+C)保留默认行为
+    if issubclass(exc_type, KeyboardInterrupt):
         sys.__excepthook__(exc_type, exc_value, _tb)
         return
-    code = stop_code_for(exc_value)
-    render(code, detail=exc_value)
+    # 正常退出(退出码 0 / None)走默认；非零退出（含 argparse 缺参 code=2、自检退出）走蓝屏
+    if issubclass(exc_type, SystemExit):
+        code = getattr(exc_value, "code", 0)
+        if code in (0, None) or code is True:
+            sys.__excepthook__(exc_type, exc_value, _tb)
+            return
+        detail = "" if code is True else str(code)
+        render("ARGUMENT_REQUIRED" if code == 2 else "RUNTIME_EXIT", detail=detail)
+        return
+    render(stop_code_for(exc_value), detail=exc_value)
 
 
 def install():
     """注册全局未捕获异常钩子：未处理异常走蓝屏界面，不再打印 traceback。"""
     sys.excepthook = _excepthook
+
+
+def guard(fn):
+    """包裹入口主函数。
+
+    CPython 不会对 SystemExit 调用 excepthook，argparse 缺参 / raise SystemExit
+    这类退出会绕过蓝屏；这里在主函数外层捕获 SystemExit：退出码 0 走正常退出，
+    非零退出码渲染蓝屏后再以原退出码退出。普通异常继续向上抛，由 excepthook 处理。
+    """
+    try:
+        fn()
+    except SystemExit as e:
+        code = getattr(e, "code", 0)
+        if code in (0, None) or code is True:
+            sys.exit(code)
+        render("ARGUMENT_REQUIRED" if code == 2 else "RUNTIME_EXIT",
+               detail="" if code is True else str(code))
+        sys.exit(code)
+    except KeyboardInterrupt:
+        sys.exit(130)
 
 
 if __name__ == "__main__":
