@@ -291,4 +291,6 @@ def main():
     print(f"输出: {out_path}", file=sys.stderr)
 
 if __name__ == "__main__":
+    import bsod
+    bsod.install()
     main()

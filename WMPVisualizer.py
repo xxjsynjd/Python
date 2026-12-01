@@ -613,5 +613,7 @@ def main():
     render(ctx, timeline, cfg, SCENE_CLASSES, out_path)
 
 if __name__ == "__main__":
+    import bsod
+    bsod.install()
     main()
 

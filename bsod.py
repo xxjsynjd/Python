@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+bsod.py —— Windows 蓝屏(BSOD)风格终端报错界面
+
+把缺值 / 类型 / 未捕获异常统一渲染成蓝屏画面：
+  :( 你的设备遇到问题，需要立即重新启动程序。
+  我们只收集某些错误信息，然后立即为您重新启动。
+  <终端二维码(扫码跳转 B 站空间)>
+  STOP_CODE: <错误码>
+
+依赖：仅标准库；二维码渲染可选 qrcode 库，未安装时降级打印链接文本。
+"""
+
+import shutil
+import sys
+
+# 扫码跳转地址（B 站空间）
+BSOD_URL = "https://space.bilibili.com/3493107893012794"
+
+# ANSI 样式（蓝底白字，模拟 Win10/11 蓝屏）
+_ANSI_BLUE = "\033[44;97m"
+_ANSI_RESET = "\033[0m"
+
+# 常见异常 → 蓝屏停止代码（大写下划线风格）
+_CODE_MAP = {
+    "KeyError": "KEY_ERROR",
+    "IndexError": "INDEX_ERROR",
+    "TypeError": "TYPE_ERROR",
+    "ValueError": "VALUE_ERROR",
+    "AttributeError": "ATTRIBUTE_ERROR",
+    "NameError": "NAME_ERROR",
+    "FileNotFoundError": "FILE_NOT_FOUND",
+    "FileExistsError": "FILE_EXISTS",
+    "PermissionError": "ACCESS_DENIED",
+    "ZeroDivisionError": "DIVIDE_BY_ZERO",
+    "ImportError": "IMPORT_FAILURE",
+    "ModuleNotFoundError": "MODULE_NOT_FOUND",
+    "RuntimeError": "RUNTIME_FAULT",
+    "OSError": "IO_DEVICE_ERROR",
+}
+
+
+def _disp_width(text):
+    """按终端显示宽度估算：中文/全角记 2，其余记 1。"""
+    w = 0
+    for ch in text:
+        w += 2 if ord(ch) > 0x2E7F else 1
+    return w
+
+
+def _center(text, width):
+    pad = max(0, (width - _disp_width(text)) // 2)
+    return " " * pad + text
+
+
+def _qr_lines(url):
+    """用 qrcode 生成半色块字符画；库缺失或失败返回 None。"""
+    try:
+        import qrcode
+    except ImportError:
+        return None
+    try:
+        qr = qrcode.QRCode(border=1, box_size=1,
+                           error_correction=qrcode.constants.ERROR_CORRECT_M)
+        qr.add_data(url)
+        qr.make(fit=True)
+        matrix = qr.get_matrix()
+        return ["".join("██" if cell else "  " for cell in row) for row in matrix]
+    except Exception:
+        return None
+
+
+def stop_code_for(exc):
+    """根据异常实例/类型返回蓝屏停止代码。"""
+    name = type(exc).__name__ if not isinstance(exc, str) else exc
+    return _CODE_MAP.get(name, name.upper().replace(" ", "_"))
+
+
+def render(stop_code, detail="", url=BSOD_URL, stream=None):
+    """渲染一屏蓝屏报错。
+
+    :param stop_code: 停止代码字符串，如 KEY_ERROR
+    :param detail: 一行附加说明（异常简述），可空
+    :param url: 二维码跳转地址
+    :param stream: 输出流，默认 stderr
+    """
+    stream = stream or sys.stderr
+    try:
+        width = shutil.get_terminal_size((78, 24)).columns
+    except Exception:
+        width = 78
+    width = max(40, min(width, 100))
+
+    use_color = bool(getattr(stream, "isatty", lambda: False)())
+    qr = _qr_lines(url)
+
+    out = []
+    if use_color:
+        out.append(_ANSI_BLUE)
+    out.append("")
+    out.append("  :(")
+    out.append("")
+    out.append("  你的设备遇到问题，需要立即重新启动程序。")
+    out.append("  我们只收集某些错误信息，然后立即为您重新启动。")
+    out.append("")
+
+    if qr:
+        for row in qr:
+            out.append(_center(row, width))
+    else:
+        out.append(_center(url, width))
+    out.append("")
+    out.append(f"  STOP_CODE: {stop_code}")
+    if detail:
+        # 简述截断到一行，避免 traceback 刷屏
+        detail = str(detail).strip().splitlines()[0]
+        out.append(f"  详细信息: {detail[:width - 14]}")
+    if use_color:
+        out.append(_ANSI_RESET)
+
+    # 清屏后输出
+    if use_color:
+        stream.write("\033[2J\033[H")
+    stream.write("\n".join(out) + "\n")
+    stream.flush()
+
+
+def _excepthook(exc_type, exc_value, _tb):
+    # 正常退出 / 中断不走蓝屏，保留默认行为
+    if issubclass(exc_type, (SystemExit, KeyboardInterrupt)):
+        sys.__excepthook__(exc_type, exc_value, _tb)
+        return
+    code = stop_code_for(exc_value)
+    render(code, detail=exc_value)
+
+
+def install():
+    """注册全局未捕获异常钩子：未处理异常走蓝屏界面，不再打印 traceback。"""
+    sys.excepthook = _excepthook
+
+
+if __name__ == "__main__":
+    # 自检：模拟一次缺值报错
+    install()
+    _demo = {"a": 1}
+    print(_demo["missing_key"])  # 触发 KeyError → 蓝屏

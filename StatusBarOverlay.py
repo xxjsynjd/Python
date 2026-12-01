@@ -155,4 +155,6 @@ def main():
     print(f"输出: {output_path}")
 
 if __name__ == "__main__":
+    import bsod
+    bsod.install()
     main()
