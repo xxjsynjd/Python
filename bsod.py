@@ -46,11 +46,16 @@ _CODE_MAP = {
     "RuntimeError": "RUNTIME_FAULT",
     "OSError": "IO_DEVICE_ERROR",
     "CriticalSoftwareNotFoundError": "CRITICAL_SOFTWARE_NOTFOUND",
+    "AudioError": "AUDIO_ERROR",
 }
 
 
 class CriticalSoftwareNotFoundError(RuntimeError):
     """关键外部软件 / 依赖未安装或不在 PATH 时抛出（如 ffmpeg、ffprobe、mpv）。"""
+
+
+class AudioError(RuntimeError):
+    """音频解码 / 读取 / 处理失败时抛出（文件可打开但音频流异常、解码失败、无有效音频）。"""
 
 
 def require_software(*names):
