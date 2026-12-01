@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 
+import bsod
 import numpy as np
 from PIL import Image, ImageDraw
 
@@ -62,7 +63,7 @@ def load_audio(path):
     if not os.path.isfile(path):
         raise SystemExit(f"找不到文件: {path}")
     if not FFMPEG or not FFPROBE:
-        raise SystemExit("需要 ffmpeg 和 ffprobe，请先 pkg install ffmpeg")
+        raise bsod.CriticalSoftwareNotFoundError("需要 ffmpeg 和 ffprobe，请先 pkg install ffmpeg")
     return _decode_ffmpeg(path)
 
 
@@ -247,9 +248,9 @@ def main():
     ap.add_argument("input", help="输入音频文件")
     ap.add_argument("-o", "--output", default=None, help="输出视频文件")
 
-    ap.add_argument("--fps", type=int, default=60)
-    ap.add_argument("--width", type=int, default=1280)
-    ap.add_argument("--height", type=int, default=720)
+    ap.add_argument("--fps", type=int, default=60, help="视频帧率")
+    ap.add_argument("--width", type=int, default=1280, help="画面宽度（px）")
+    ap.add_argument("--height", type=int, default=720, help="画面高度（px）")
     ap.add_argument("--radius", type=int, default=220,
                     help="表盘半径（像素）")
 
@@ -262,14 +263,12 @@ def main():
     ap.add_argument("--peak-hold", type=float, default=1.5,
                     help="峰值保持时间（秒）")
 
-    ap.add_argument("--no-peak-hold", dest="peak_hold",
-                    action="store_false", help="关闭峰值保持")
     ap.set_defaults(peak_hold=True)
 
     a = ap.parse_args()
 
     if not FFMPEG:
-        raise SystemExit("未找到 ffmpeg，请先安装")
+        raise bsod.CriticalSoftwareNotFoundError("未找到 ffmpeg，请先安装")
 
     out_path = a.output
     if out_path is None:
@@ -297,4 +296,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import bsod
+    bsod.install()
+    bsod.guard(main)

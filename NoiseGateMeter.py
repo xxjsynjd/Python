@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 
+import bsod
 import numpy as np
 from PIL import Image, ImageDraw
 
@@ -64,7 +65,7 @@ def load_audio(path):
     if not os.path.isfile(path):
         raise SystemExit(f"找不到文件: {path}")
     if not FFMPEG or not FFPROBE:
-        raise SystemExit("需要 ffmpeg 和 ffprobe，请先 pkg install ffmpeg")
+        raise bsod.CriticalSoftwareNotFoundError("需要 ffmpeg 和 ffprobe，请先 pkg install ffmpeg")
     return _decode_ffmpeg(path)
 
 
@@ -299,11 +300,11 @@ def render(db, state, since, cfg, out_path):
 def main():
     ap = argparse.ArgumentParser(
         description="噪声门指示灯（迟滞 + 保持 + 阈值标尺）")
-    ap.add_argument("input")
-    ap.add_argument("-o", "--output", default=None)
-    ap.add_argument("--fps", type=int, default=60)
-    ap.add_argument("--width", type=int, default=1280)
-    ap.add_argument("--height", type=int, default=720)
+    ap.add_argument("input", help="输入音频文件（mp3 / wav / flac / m4a …）")
+    ap.add_argument("-o", "--output", default=None, help="输出视频文件")
+    ap.add_argument("--fps", type=int, default=60, help="视频帧率")
+    ap.add_argument("--width", type=int, default=1280, help="画面宽度（px）")
+    ap.add_argument("--height", type=int, default=720, help="画面高度（px）")
 
     ap.add_argument("--open", dest="open_db", type=float, default=-30.0,
                     help="开阈值 dB")
@@ -317,7 +318,7 @@ def main():
     a = ap.parse_args()
 
     if not FFMPEG:
-        raise SystemExit("未找到 ffmpeg")
+        raise bsod.CriticalSoftwareNotFoundError("未找到 ffmpeg")
     if a.close_db >= a.open_db:
         raise SystemExit("--close 必须小于 --open")
 
@@ -347,4 +348,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import bsod
+    bsod.install()
+    bsod.guard(main)

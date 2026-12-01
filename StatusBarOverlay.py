@@ -5,6 +5,7 @@ import os
 import sys
 import argparse
 import subprocess
+import bsod
 import soundfile as sf
 from PIL import Image, ImageDraw, ImageFont
 
@@ -46,8 +47,7 @@ def main():
         info = sf.info(args.audio)
         total_seconds = info.duration
     except Exception as e:
-        print(f"❌ 无法读取音频信息: {e}")
-        sys.exit(1)
+        raise bsod.AudioError(f"无法读取音频信息: {e}")
 
     print(f"[1/3] 读取音频")
     print(f"      {info.samplerate} Hz, {info.channels}ch, {total_seconds:.2f}s")
@@ -155,4 +155,6 @@ def main():
     print(f"输出: {output_path}")
 
 if __name__ == "__main__":
-    main()
+    import bsod
+    bsod.install()
+    bsod.guard(main)
