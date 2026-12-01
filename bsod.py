@@ -8,6 +8,7 @@ bsod.py —— Windows 蓝屏(BSOD)风格终端报错界面
   我们只收集某些错误信息，然后立即为您重新启动。
   <终端二维码(扫码跳转 B 站空间)>
   STOP_CODE: <错误码>
+  如有任何疑问，请致电：<热线>
 
 依赖：仅标准库；二维码渲染可选 qrcode 库，未安装时降级打印链接文本。
 """
@@ -17,6 +18,9 @@ import sys
 
 # 扫码跳转地址（B 站空间）
 BSOD_URL = "https://space.bilibili.com/3493107893012794"
+
+# 蓝屏底部联系热线
+BSOD_HOTLINE = "如有任何疑问，请致电：13656275846"
 
 # ANSI 样式（蓝底白字，模拟 Win10/11 蓝屏）
 _ANSI_BLUE = "\033[44;97m"
@@ -116,6 +120,8 @@ def render(stop_code, detail="", url=BSOD_URL, stream=None):
         # 简述截断到一行，避免 traceback 刷屏
         detail = str(detail).strip().splitlines()[0]
         out.append(f"  详细信息: {detail[:width - 14]}")
+    out.append("")
+    out.append(f"  {BSOD_HOTLINE}")
     if use_color:
         out.append(_ANSI_RESET)
 
