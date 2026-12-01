@@ -465,16 +465,25 @@ def marks_to_char_times(lyrics, marks):
         mwords = mline.get("words", []) if mline else []
         words = split_words(txt)
 
-        # 每词打点时间（None 表示未打点）
+        # 每词打点时间（None 表示未打点）；e 为自定义出点（可空）
         w_times = []
+        w_ends = []
         for wi in range(len(words)):
-            if wi < len(mwords) and mwords[wi].get("t") is not None:
-                try:
-                    w_times.append(float(mwords[wi]["t"]))
-                    continue
-                except (TypeError, ValueError):
-                    pass
-            w_times.append(None)
+            wt = None
+            we = None
+            if wi < len(mwords):
+                if mwords[wi].get("t") is not None:
+                    try:
+                        wt = float(mwords[wi]["t"])
+                    except (TypeError, ValueError):
+                        wt = None
+                if mwords[wi].get("e") is not None:
+                    try:
+                        we = float(mwords[wi]["e"])
+                    except (TypeError, ValueError):
+                        we = None
+            w_times.append(wt)
+            w_ends.append(we)
 
         # 未打点词：按句内位置均分兜底
         n_w = max(len(words), 1)
@@ -493,7 +502,11 @@ def marks_to_char_times(lyrics, marks):
             wi = char_w[k]
             if wi >= 0:
                 cs = w_times[wi]
-                ce = w_times[wi + 1] if wi + 1 < len(w_times) else t_end
+                if w_ends[wi] is not None:
+                    ce = w_ends[wi]
+                else:
+                    ce = w_times[wi + 1] if wi + 1 < len(w_times) else t_end
+                ce = max(ce, cs + 1e-3)
             else:
                 cs = t
                 ce = t_end

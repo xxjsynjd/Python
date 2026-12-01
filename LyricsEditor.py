@@ -5,12 +5,14 @@ LyricsEditor.py —— 终端歌词/节拍编辑器（curses，鼠标 + 键盘�
 
 - 线框图显示歌词，鼠标点击选词 / 选行
 - 空格：按当前播放进度给当前词打点（保留原有打点，不清空）
-- 时间轴上排竖线 ``|`` 表示已打点；下排朝上三角 ``▲`` 表示当前播放进度
+- 时间线面板：每条可见歌词句一轨，句内词画彩色方块（入点→出点），
+  按行循环配色，当前词加粗高亮；红色竖条为播放指示器
 - 底部按钮条可鼠标点击，也保留对应快捷键：
   - ``a`` / ``p`` 播放/暂停歌词预演
   - `,` 上一个点 `.` 下一个点（跳到最近已打点词并定位）
   - `[` 后退一帧 `]` 前进一帧（按 fps 刮擦 seek）
   - 空格 / `＋` 当前词打点；`d` / `－` 删除当前词打点
+  - `I` 入点修剪：当前词入点剪到播放头；`O` 出点修剪：当前词出点剪到播放头
   - `i` AI 自动分析：调用 Whisper 对齐，只在时间轴上生成词级打点，不渲染视频
   - `m` 动画 bounce/star；`e` 星星缓动出点
   - `c` 颜色 `t` 旋转 `=/-` 大小 `1/2` 下压 `3/4` 过渡
@@ -150,7 +152,13 @@ def _build_lines(lyrics, marks):
                     wt = float(mwords[wi]["t"])
                 except (TypeError, ValueError):
                     wt = None
-            wlist.append({"w": w, "t": wt})
+            we = None
+            if wi < len(mwords) and mwords[wi].get("e") is not None:
+                try:
+                    we = float(mwords[wi]["e"])
+                except (TypeError, ValueError):
+                    we = None
+            wlist.append({"w": w, "t": wt, "e": we})
         lines.append({"text": txt, "words": wlist, "start": t})
     return lines
 
@@ -191,6 +199,11 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
     curses.init_pair(2, curses.COLOR_YELLOW, -1)    # 已打点
     curses.init_pair(3, curses.COLOR_CYAN, -1)      # 信息
     curses.init_pair(4, curses.COLOR_WHITE, -1)
+    curses.init_pair(5, curses.COLOR_GREEN, -1)     # 轨道方块色
+    curses.init_pair(6, curses.COLOR_MAGENTA, -1)
+    curses.init_pair(7, curses.COLOR_BLUE, -1)
+    curses.init_pair(8, curses.COLOR_YELLOW, -1)
+    TRACK_PAIRS = [5, 6, 7, 3, 8]                   # 按行循环的轨色
 
     cur_line = 0
     cur_word = 0
@@ -303,6 +316,22 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             wd["t"] = None
             dirty = True
             msg = "已删除当前词打点"
+
+    def act_trim_in():
+        nonlocal dirty, msg
+        wd = lines[cur_line]["words"][cur_word] if lines[cur_line]["words"] else None
+        if wd is not None:
+            wd["t"] = player.cur_sec()
+            dirty = True
+            msg = f"入点修剪 @ {_fmt_t(player.cur_sec())} {wd['w']}"
+
+    def act_trim_out():
+        nonlocal dirty, msg
+        wd = lines[cur_line]["words"][cur_word] if lines[cur_line]["words"] else None
+        if wd is not None:
+            wd["e"] = player.cur_sec()
+            dirty = True
+            msg = f"出点修剪 @ {_fmt_t(player.cur_sec())} {wd['w']}"
 
     def act_anim():
         nonlocal anim
@@ -455,10 +484,11 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
                         f"淡入:{star['fade_in']:.1f}  淡出:{star['fade_out']:.1f}")
             stdscr.addstr(1, 0, star_txt[:w - 1], curses.color_pair(3))
 
-        # ---- 歌词线框区 ----
-        box_top, box_bottom = 3, h - 8
+        # ---- 歌词线框区（文本行）+ 时间线面板（整句一轨） ----
+        avail = h - 8
+        visible = max(2, avail // 2)
+        box_top, box_bottom = 3, 3 + visible
         _draw_box(stdscr, box_top, box_bottom, 1, w - 2)
-        visible = box_bottom - box_top - 1
         # 当前行居中滚动
         first = max(0, min(cur_line - visible // 2,
                            max(0, n_lines - visible)))
@@ -490,30 +520,53 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
                 except curses.error:
                     pass
 
-        # ---- 时间轴 ----
-        axis_top = box_bottom + 1
-        axis_w = w - 4
-        # 上排：已打点竖线
-        stdscr.addstr(axis_top, 2, "├" + "─" * axis_w + "┤")
-        for ln in lines:
-            for wd in ln["words"]:
-                if wd["t"] is not None:
-                    col = 2 + int(wd["t"] / total * axis_w)
-                    if 2 <= col < w - 2:
-                        try:
-                            stdscr.addch(axis_top, col, ord("|"),
-                                         curses.color_pair(2))
-                        except curses.error:
-                            pass
-        # 下排：朝上三角 ▲ 当前播放进度
-        prog_col = 2 + int(player.cur_sec() / total * axis_w)
-        prog_col = max(2, min(prog_col, w - 3))
-        stdscr.addstr(axis_top + 1, 2, " " * axis_w)
-        try:
-            stdscr.addch(axis_top + 1, prog_col, ord("▲"),
-                         curses.color_pair(1) | curses.A_BOLD)
-        except curses.error:
-            pass
+        # ---- 时间线面板：每条可见歌词句一轨，句内词为彩色方块 ----
+        panel_top = box_bottom + 1
+        panel_left = 3
+        panel_w = w - 6
+        cur_sec = player.cur_sec()
+        prog_col = panel_left + int(cur_sec / max(total, 1e-3) * panel_w)
+        prog_col = max(panel_left, min(prog_col, w - 3))
+        for slot in range(visible):
+            i = first + slot
+            if i >= n_lines:
+                break
+            ln = lines[i]
+            words = ln["words"]
+            y = panel_top + slot
+            pair = TRACK_PAIRS[i % len(TRACK_PAIRS)]
+            # 轨首色点
+            try:
+                stdscr.addch(y, 1, ord("■"), curses.color_pair(pair))
+            except curses.error:
+                pass
+            for wi, wd in enumerate(words):
+                if wd["t"] is None:
+                    continue
+                c0 = panel_left + int(wd["t"] / max(total, 1e-3) * panel_w)
+                e = wd.get("e")
+                if e is None:
+                    nxt = (words[wi + 1]["t"]
+                           if wi + 1 < len(words)
+                           and words[wi + 1]["t"] is not None else total)
+                    e = nxt
+                c1 = panel_left + int(e / max(total, 1e-3) * panel_w)
+                c0 = max(panel_left, min(c0, w - 3))
+                c1 = max(c0, min(c1, w - 2))
+                attr = curses.color_pair(pair)
+                if i == cur_line and wi == cur_word:
+                    attr |= curses.A_BOLD
+                for cx in range(c0, c1):
+                    try:
+                        stdscr.addch(y, cx, ord("█"), attr)
+                    except curses.error:
+                        pass
+            # 播放头竖线贯穿本轨
+            try:
+                stdscr.addch(y, prog_col, ord("▊"),
+                             curses.color_pair(1) | curses.A_BOLD)
+            except curses.error:
+                pass
 
         # ---- 底部按钮条 ----
         button_hits.clear()
@@ -541,6 +594,8 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             ("stop", "归零(r)", act_stop),
             ("add", "＋加点(空格)", act_add_point),
             ("del", "－删点(d)", act_del_point),
+            ("trim_in", "入点修剪(I)", act_trim_in),
+            ("trim_out", "出点修剪(O)", act_trim_out),
             ("ai", "AI分析(i)", act_ai),
         ]
         bar2 = [
@@ -640,11 +695,15 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             act_frame_fwd()
         elif ch in (ord("d"), ord("D")):
             act_del_point()
+        elif ch == ord("I"):
+            act_trim_in()
+        elif ch in (ord("o"), ord("O")):
+            act_trim_out()
         elif ch in (ord("a"), ord("A"), ord("p"), ord("P")):
             act_play_pause()
         elif ch in (ord("r"), ord("R")):
             act_stop()
-        elif ch in (ord("i"), ord("I")):
+        elif ch == ord("i"):
             act_ai()
         elif ch in (ord("m"), ord("M")):
             act_anim()
