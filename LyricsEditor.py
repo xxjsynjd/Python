@@ -19,6 +19,9 @@ LyricsEditor.py —— 终端歌词/节拍编辑器（curses，鼠标 + 键盘�
     `5/6` 淡入 `7/8` 淡出
   - `Ctrl+B` 粗体、`Ctrl+I` 斜体、`Ctrl+U` 下划线（按钮上标 `^B/^I/^U`；
     终端里 `Ctrl+I` 与 Tab 同码，按 Tab 也会触发斜体）
+  - 线框区右下角 `↘` 打开字体对话框：「字体属性」(粗/斜/下划/删除线/字体颜色 Aa)
+    与「文本效果」(阴影/映像倒影/发光) 双标签；`f` 描边/发光多层子页面；
+    `l` 排版设置（对齐/排列/行距）
 - ``s`` 保存打点表并退出；``q`` 放弃退出
 
 由 ``LyricsDisplayAI.py -m`` 调用，也可独立运行：
@@ -97,15 +100,65 @@ def _norm_strokes(raw):
 
 
 def _default_style():
-    return {"bold": False, "italic": False, "underline": False}
+    return {"bold": False, "italic": False, "underline": False,
+            "strike": False, "color": None}
 
 
 def _norm_style(raw):
     d = _default_style()
     if isinstance(raw, dict):
-        for k in d:
+        for k in ("bold", "italic", "underline", "strike"):
             if k in raw:
                 d[k] = bool(raw[k])
+        if raw.get("color"):
+            d["color"] = _valid_hex(raw["color"])
+    return d
+
+
+def _default_effects():
+    return {
+        "shadow": {"on": False, "color": "#000000", "distance": 4.0,
+                   "blur": 3.0, "opacity": 128},
+        "reflection": {"on": False, "opacity": 80, "distance": 6.0,
+                       "scale": 0.5},
+        "glow": {"on": False, "color": "#ffffff", "size": 4.0,
+                 "opacity": 120},
+    }
+
+
+def _clamp(v, lo, hi, default):
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, x))
+
+
+def _norm_effects(raw):
+    d = _default_effects()
+    if not isinstance(raw, dict):
+        return d
+    s = raw.get("shadow")
+    if isinstance(s, dict):
+        d["shadow"]["on"] = bool(s.get("on", False))
+        if _valid_hex(s.get("color")):
+            d["shadow"]["color"] = _valid_hex(s["color"])
+        d["shadow"]["distance"] = _clamp(s.get("distance"), 0, 30, 4.0)
+        d["shadow"]["blur"] = _clamp(s.get("blur"), 0, 20, 3.0)
+        d["shadow"]["opacity"] = int(_clamp(s.get("opacity"), 0, 255, 128))
+    r = raw.get("reflection")
+    if isinstance(r, dict):
+        d["reflection"]["on"] = bool(r.get("on", False))
+        d["reflection"]["opacity"] = int(_clamp(r.get("opacity"), 0, 255, 80))
+        d["reflection"]["distance"] = _clamp(r.get("distance"), 0, 40, 6.0)
+        d["reflection"]["scale"] = _clamp(r.get("scale"), 0.1, 1.0, 0.5)
+    g = raw.get("glow")
+    if isinstance(g, dict):
+        d["glow"]["on"] = bool(g.get("on", False))
+        if _valid_hex(g.get("color")):
+            d["glow"]["color"] = _valid_hex(g["color"])
+        d["glow"]["size"] = _clamp(g.get("size"), 0, 20, 4.0)
+        d["glow"]["opacity"] = int(_clamp(g.get("opacity"), 0, 255, 120))
     return d
 
 
@@ -277,6 +330,160 @@ def _draw_box(stdscr, top, bottom, left, right):
     stdscr.addch(top, right, curses.ACS_URCORNER)
     stdscr.addch(bottom, left, curses.ACS_LLCORNER)
     stdscr.addch(bottom, right, curses.ACS_LRCORNER)
+
+
+def _font_page(stdscr, style, effects):
+    """Word 风格字体对话框：标签0 字体属性(粗/斜/下划/删除线/颜色)，
+    标签1 文本效果(阴影/映像倒影/发光)。就地修改 style/effects，返回是否改动。"""
+    curses.curs_set(1)
+    tab = 0
+    sel = 0
+    msg = ""
+    hits = []
+
+    preset_hex = ["#%02x%02x%02x" % rgb for _, rgb in STAR_COLOR_PRESETS]
+    prop_rows = [("bold", "粗体"), ("italic", "斜体"),
+                 ("underline", "下划线"), ("strike", "删除线"),
+                 ("color", "字体颜色(Aa)")]
+    eff_rows = [
+        ("shadow", "on", "阴影", "bool", 0, 0, 1),
+        ("shadow", "distance", "阴影 距离", "num", 0, 30, 1),
+        ("shadow", "blur", "阴影 模糊", "num", 0, 20, 1),
+        ("shadow", "opacity", "阴影 不透明", "num", 0, 255, 10),
+        ("shadow", "color", "阴影 颜色", "color", 0, 0, 1),
+        ("reflection", "on", "映像(倒影)", "bool", 0, 0, 1),
+        ("reflection", "opacity", "映像 不透明", "num", 0, 255, 10),
+        ("reflection", "distance", "映像 距离", "num", 0, 40, 1),
+        ("reflection", "scale", "映像 缩放", "num", 0.1, 1.0, 0.1),
+        ("glow", "on", "发光", "bool", 0, 0, 1),
+        ("glow", "size", "发光 大小", "num", 0, 20, 1),
+        ("glow", "opacity", "发光 不透明", "num", 0, 255, 10),
+        ("glow", "color", "发光 颜色", "color", 0, 0, 1),
+    ]
+
+    def rows():
+        return prop_rows if tab == 0 else eff_rows
+
+    def _cycle(seq, cur):
+        i = seq.index(cur) if cur in seq else -1
+        return seq[(i + 1) % len(seq)]
+
+    def prop_label(key, name):
+        if key == "color":
+            return f"{name} {style['color'] or '默认'}"
+        return f"{name} {'●' if style[key] else '○'}"
+
+    def eff_label(g, k, name):
+        e = effects[g]
+        if k == "on":
+            return f"{name} {'●开' if e['on'] else '○关'}"
+        if k == "color":
+            return f"{name} {e['color']}"
+        if k == "scale":
+            return f"{name} {e[k]:.1f}"
+        return f"{name} {e[k]:g}"
+
+    def activate(r):
+        if tab == 0:
+            key, name = prop_rows[r]
+            if key == "color":
+                style["color"] = _cycle([None] + preset_hex, style["color"])
+            else:
+                style[key] = not style[key]
+        else:
+            g, k, name, kind, lo, hi, step = eff_rows[r]
+            if kind == "bool":
+                effects[g]["on"] = not effects[g]["on"]
+            elif kind == "color":
+                effects[g]["color"] = _cycle(preset_hex, effects[g]["color"])
+            else:
+                effects[g][k] = round(
+                    max(lo, min(hi, effects[g][k] + step)), 2)
+
+    def adj_num(r, d):
+        g, k, name, kind, lo, hi, step = eff_rows[r]
+        if kind != "num":
+            return
+        effects[g][k] = round(
+            max(lo, min(hi, effects[g][k] + step * d)), 2)
+
+    while True:
+        stdscr.erase()
+        h, w = stdscr.getmaxyx()
+        hits.clear()
+        tabs = ["字体属性", "文本效果"]
+        tx = 2
+        for ti, t in enumerate(tabs):
+            lab = f"[{t}]"
+            attr = curses.A_BOLD if ti == tab else curses.color_pair(3)
+            stdscr.addstr(0, tx, lab, attr)
+            hits.append(("tab", ti, 0, tx, tx + _text_w(lab)))
+            tx += _text_w(lab) + 2
+        stdscr.addstr(0, max(tx, w - 12), "Esc 返回", curses.color_pair(3))
+
+        rws = rows()
+        for i, item in enumerate(rws):
+            y = 2 + i
+            if tab == 0:
+                key, name = item
+                txt = prop_label(key, name)
+            else:
+                g, k, name = item[0], item[1], item[2]
+                txt = eff_label(g, k, name)
+            attr = curses.A_BOLD if i == sel else curses.color_pair(4)
+            stdscr.addstr(y, 2, txt, attr)
+            hits.append(("row", i, y, 2, 2 + _text_w(txt)))
+
+        tip = ("←→ 切换标签/数值增减  ↑↓ 选择  回车/点击 切换  Esc 返回")
+        stdscr.addstr(h - 2, 2, (msg or tip)[:w - 3], curses.color_pair(3))
+        stdscr.refresh()
+
+        ch = stdscr.getch()
+        msg = ""
+
+        if ch == curses.KEY_MOUSE:
+            try:
+                _id, mx, my, _bz, _bs = curses.getmouse()
+            except curses.error:
+                continue
+            hit = None
+            for zone, a, ry, x0, x1 in hits:
+                if ry == my and x0 <= mx < x1:
+                    hit = (zone, a, ry)
+                    break
+            if hit is None:
+                continue
+            zone, a, ry = hit
+            if zone == "tab":
+                tab = a
+                sel = 0
+                continue
+            sel = a
+            activate(sel)
+            continue
+
+        if ch == 27:
+            return True
+        if ch == curses.KEY_LEFT:
+            if tab == 1:
+                adj_num(sel, -1)
+            else:
+                tab = 0
+                sel = 0
+        elif ch == curses.KEY_RIGHT:
+            if tab == 1:
+                adj_num(sel, +1)
+            else:
+                tab = 1
+                sel = 0
+        elif ch == curses.KEY_UP:
+            sel = (sel - 1) % len(rws)
+        elif ch == curses.KEY_DOWN:
+            sel = (sel + 1) % len(rws)
+        elif ch in (10, 13):
+            activate(sel)
+        elif ch == curses.KEY_RESIZE:
+            continue
 
 
 def _layout_page(stdscr, layout):
@@ -620,7 +827,8 @@ def _strokes_page(stdscr, strokes):
 
 
 def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
-               strokes, style, layout, audio_path, lyrics, model="base", lang="zh", fps=30.0):
+               strokes, style, effects, layout, audio_path, lyrics,
+               model="base", lang="zh", fps=30.0):
     curses.curs_set(1)
     stdscr.keypad(True)
     curses.mouseinterval(0)
@@ -701,6 +909,7 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             "star": dict(star),
             "strokes": [dict(s) for s in strokes],
             "text_style": dict(style),
+            "text_effects": {k: dict(v) for k, v in effects.items()},
             "layout": dict(layout),
             "lines": [{"text": ln["text"], "words": ln["words"]}
                       for ln in lines],
@@ -893,6 +1102,13 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             dirty = True
             msg = "排版已调整"
 
+    def act_open_font():
+        nonlocal dirty, msg
+        changed = _font_page(stdscr, style, effects)
+        if changed:
+            dirty = True
+            msg = "字体/文本效果已调整"
+
     def act_toggle_bold():
         nonlocal dirty, msg
         style["bold"] = not style["bold"]
@@ -963,10 +1179,17 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             stdscr.addstr(ly, lx, "↘", curses.color_pair(6) | curses.A_BOLD)
         except curses.error:
             pass
-        launcher_hits.append(("layout", ly, lx, lx + 1, act_open_layout))
+        launcher_hits.append(("font", ly, lx, lx + 1, act_open_font))
         # 当前行居中滚动
         first = max(0, min(cur_line - visible // 2,
                            max(0, n_lines - visible)))
+        sattr = 0
+        if style["bold"]:
+            sattr |= curses.A_BOLD
+        if style.get("italic"):
+            sattr |= getattr(curses, "A_ITALIC", 0)
+        if style["underline"]:
+            sattr |= curses.A_UNDERLINE
         for slot in range(visible):
             i = first + slot
             if i >= n_lines:
@@ -979,14 +1202,14 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             attr = curses.color_pair(4)
             if i < cur_line:
                 attr = curses.A_DIM
-            stdscr.addstr(y, 3, ln["text"][:w - 6], attr)
+            stdscr.addstr(y, 3, ln["text"][:w - 6], attr | sattr)
             # 逐词上色：已打点黄，当前词红
             for wi, wd in enumerate(words):
                 cs, ce = spans[wi]
                 if i == cur_line and wi == cur_word:
-                    col = curses.color_pair(1) | curses.A_BOLD
+                    col = curses.color_pair(1) | curses.A_BOLD | sattr
                 elif wd["t"] is not None:
-                    col = curses.color_pair(2)
+                    col = curses.color_pair(2) | sattr
                 else:
                     continue
                 seg = wd["w"]
@@ -1093,6 +1316,7 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             ("italic", f"I{'●' if style['italic'] else '○'}(^I)", act_toggle_italic),
             ("underline", f"U{'●' if style['underline'] else '○'}(^U)", act_toggle_underline),
             ("strokes", f"描边({len(strokes)}层)(f)", act_open_strokes),
+            ("layout", "排版(l)", act_open_layout),
             ("save", "保存(s)", act_save),
             ("quit", "退出(q)", act_quit),
         ]
@@ -1193,6 +1417,8 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             act_ai()
         elif ch in (ord("f"), ord("F")):
             act_open_strokes()
+        elif ch in (ord("l"), ord("L")):
+            act_open_layout()
         elif ch == CTRL_B:
             act_toggle_bold()
         elif ch == CTRL_I:
@@ -1254,11 +1480,12 @@ def run_editor(audio_path, lyrics, marks_path, marks=None,
         star["color"] = _hex(parse_color(star["color"]))
     strokes = _norm_strokes(marks.get("strokes") if marks else None)
     style = _norm_style(marks.get("text_style") if marks else None)
+    effects = _norm_effects(marks.get("text_effects") if marks else None)
     layout = _norm_layout(marks.get("layout") if marks else None)
     player = Player(audio_path, total_sec)
     print(f"  编辑器: {len(lines)} 行, 打点表 {marks_path}", file=sys.stderr)
     curses.wrapper(_main_loop, lines, player, marks_path, anim, ease_out, star,
-                   strokes, style, layout, audio_path, lyrics,
+                   strokes, style, effects, layout, audio_path, lyrics,
                    model=model, lang=lang, fps=fps)
 
 

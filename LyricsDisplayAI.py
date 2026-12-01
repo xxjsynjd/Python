@@ -625,12 +625,73 @@ def _mask_erode(mask, w):
 
 
 def parse_style(raw):
-    """解析文字样式 {bold, italic, underline}；缺省全关，非法值回退 False。"""
-    d = {"bold": False, "italic": False, "underline": False}
+    """解析文字样式 {bold, italic, underline, strike, color}。
+
+    缺省全关；color 为 '#RRGGBB' 或 None（None=沿用默认文字高亮/底色）。
+    非法值回退默认。
+    """
+    d = {"bold": False, "italic": False, "underline": False,
+         "strike": False, "color": None}
     if isinstance(raw, dict):
-        for k in d:
+        for k in ("bold", "italic", "underline", "strike"):
             if k in raw:
                 d[k] = bool(raw[k])
+        if raw.get("color"):
+            c = raw["color"]
+            ok = isinstance(c, (tuple, list)) or (
+                isinstance(c, str) and (
+                    (c.startswith("#") and len(c) == 7) or "," in c))
+            if ok:
+                d["color"] = "#%02x%02x%02x" % parse_color(c)
+    return d
+
+
+def _clamp(v, lo, hi, default):
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, x))
+
+
+def parse_effects(raw):
+    """解析文本效果（对齐 Word 文本效果：阴影 / 映像倒影 / 发光）。
+
+    每项 {on, color, ...参数}；缺省全关，非法项回退默认。
+    shadow:  color/distance/blur/opacity；reflection: opacity/distance/scale；
+    glow:    color/size/opacity。
+    """
+    d = {
+        "shadow": {"on": False, "color": "#000000", "distance": 4.0,
+                    "blur": 3.0, "opacity": 128},
+        "reflection": {"on": False, "opacity": 80, "distance": 6.0,
+                       "scale": 0.5},
+        "glow": {"on": False, "color": "#FFFFFF", "size": 4.0,
+                 "opacity": 120},
+    }
+    if not isinstance(raw, dict):
+        return d
+    s = raw.get("shadow")
+    if isinstance(s, dict):
+        d["shadow"]["on"] = bool(s.get("on", False))
+        if s.get("color"):
+            d["shadow"]["color"] = "#%02x%02x%02x" % parse_color(s["color"])
+        d["shadow"]["distance"] = _clamp(s.get("distance"), 0, 30, 4.0)
+        d["shadow"]["blur"] = _clamp(s.get("blur"), 0, 20, 3.0)
+        d["shadow"]["opacity"] = int(_clamp(s.get("opacity"), 0, 255, 128))
+    r = raw.get("reflection")
+    if isinstance(r, dict):
+        d["reflection"]["on"] = bool(r.get("on", False))
+        d["reflection"]["opacity"] = int(_clamp(r.get("opacity"), 0, 255, 80))
+        d["reflection"]["distance"] = _clamp(r.get("distance"), 0, 40, 6.0)
+        d["reflection"]["scale"] = _clamp(r.get("scale"), 0.1, 1.0, 0.5)
+    g = raw.get("glow")
+    if isinstance(g, dict):
+        d["glow"]["on"] = bool(g.get("on", False))
+        if g.get("color"):
+            d["glow"]["color"] = "#%02x%02x%02x" % parse_color(g["color"])
+        d["glow"]["size"] = _clamp(g.get("size"), 0, 20, 4.0)
+        d["glow"]["opacity"] = int(_clamp(g.get("opacity"), 0, 255, 120))
     return d
 
 
@@ -797,13 +858,14 @@ def draw_current_h(canvas, cx, y_center, text, font,
                    star_flight_ratio=0.30,
                    star_color=STAR_DEFAULT_COLOR,
                    star_fade_in=1.5, star_fade_out=3.0,
-                   strokes=None, style=None, total_sec=0.0):
+                   strokes=None, style=None, effects=None, total_sec=0.0):
     """横排当前句；anim=bounce 逐字/整词弹跳，anim=star 酷狗式星星弹跳+字形下压。"""
     n = len(text)
     if n == 0:
         return
     strokes = parse_strokes(strokes)
     style = parse_style(style)
+    effects = parse_effects(effects)
     stroke_pad = int(max((s["width"] for s in strokes), default=0)) + 2
     widths = [_char_w(font, ch) for ch in text]
 
@@ -888,6 +950,8 @@ def draw_current_h(canvas, cx, y_center, text, font,
                 sy = sx
             is_sung = cur_sec >= cs
         col = hl_col if is_sung else base_col
+        if style["color"]:
+            col = parse_color(style["color"])
 
         pad_c = int(ch_h) + 8 + stroke_pad
         cw_i = int(cw * sx) + pad_c * 2
@@ -938,6 +1002,11 @@ def draw_current_h(canvas, cx, y_center, text, font,
             uy = oy + bbox[3] + max(2, font.size // 12)
             cd.line([(ox + bbox[0], uy), (ox + bbox[2], uy)],
                     fill=col, width=u_th)
+        if style["strike"]:
+            s_th = max(1, font.size // 18)
+            sm = oy + (bbox[1] + bbox[3]) // 2
+            cd.line([(ox + bbox[0], sm), (ox + bbox[2], sm)],
+                    fill=col, width=s_th)
         if style["italic"]:
             w0, h0 = cimg.size
             shear = 0.22
@@ -1307,6 +1376,7 @@ def render(lyrics, char_times_map, total_sec, cfg, out_path):
                             star_fade_out=cfg.get("star_fade_out", 3.0),
                             strokes=cfg.get("strokes"),
                             style=cfg.get("text_style"),
+                            effects=cfg.get("text_effects"),
                             total_sec=total_sec)
             proc.stdin.write(canvas.convert("RGB").tobytes("raw", "RGB"))
             if i % report == 0:
@@ -1503,6 +1573,7 @@ def main():
         star_fade_in=a.star_fade_in, star_fade_out=a.star_fade_out,
         strokes=[],
         text_style=parse_style(None),
+        text_effects=parse_effects(None),
         fatal_error=no_lyrics,
     )
 
@@ -1523,6 +1594,8 @@ def main():
             cfg["strokes"] = parse_strokes(marks["strokes"])
         if "text_style" in marks:
             cfg["text_style"] = parse_style(marks["text_style"])
+        if "text_effects" in marks:
+            cfg["text_effects"] = parse_effects(marks["text_effects"])
         if "layout" in marks:
             ld = parse_layout(marks["layout"],
                               {"align": cfg["align"], "arrange": cfg["arrange"],
