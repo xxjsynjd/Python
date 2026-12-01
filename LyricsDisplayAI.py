@@ -530,6 +530,46 @@ def lerp(a, b, p):
     return a + (b - a) * p
 
 
+# 星星颜色预设（供 TUI 循环选择）；默认第一项为酷狗官方亮蓝
+STAR_COLOR_PRESETS = [
+    ("亮蓝", (77, 196, 255)),
+    ("金黄", (255, 214, 88)),
+    ("粉红", (255, 150, 200)),
+    ("嫩绿", (120, 230, 150)),
+    ("纯白", (240, 240, 240)),
+]
+STAR_DEFAULT_COLOR = STAR_COLOR_PRESETS[0][1]
+
+
+def parse_color(s):
+    """解析 '#RRGGBB' 或 'r,g,b' 为 RGB 元组；非法值回退默认亮蓝。"""
+    if isinstance(s, (tuple, list)):
+        return tuple(int(x) for x in s[:3])
+    if not s:
+        return STAR_DEFAULT_COLOR
+    s = str(s).strip()
+    if s.startswith("#"):
+        h = s[1:]
+        if len(h) == 6:
+            try:
+                return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+            except ValueError:
+                pass
+    if "," in s:
+        parts = [x.strip() for x in s.split(",")]
+        if len(parts) == 3:
+            try:
+                return tuple(max(0, min(255, int(float(x)))) for x in parts)
+            except ValueError:
+                pass
+    return STAR_DEFAULT_COLOR
+
+
+def lighten(rgb, f=0.45):
+    """向白色提亮，用于星星描边。"""
+    return tuple(min(255, int(c + (255 - c) * f)) for c in rgb)
+
+
 def _text_bbox(font, text):
     return font.getbbox(text)
 
@@ -642,9 +682,10 @@ def draw_current_h(canvas, cx, y_center, text, font,
                    bounce_scale=1.35, bounce_dur=0.18,
                    align="center", max_w=None,
                    anim="bounce", ease_out=False,
-                   star_flight=0.16, star_arc=20.0, star_r=11,
-                   star_squash=0.72, star_turn=360.0,
+                   star_flight=0.16, star_r=11,
+                   star_squash=0.72, star_turn=0.0,
                    star_flight_ratio=0.30,
+                   star_color=STAR_DEFAULT_COLOR,
                    star_fade_in=1.5, star_fade_out=3.0, total_sec=0.0):
     """横排当前句；anim=bounce 逐字/整词弹跳，anim=star 酷狗式星星弹跳+字形下压。"""
     n = len(text)
@@ -752,7 +793,7 @@ def draw_current_h(canvas, cx, y_center, text, font,
         paste_y = char_cy_layer - cimg.height / 2 + dy
         layer.alpha_composite(cimg, (int(paste_x), int(paste_y)))
 
-    # 星星：跟随当前词跳跃 + 按词时长旋转；全局开头淡入 / 结尾淡出（仅星星，文字不透明）
+    # 星星：沿当前词位直线平滑跟随；全局开头淡入 / 结尾淡出（仅星星，文字不透明）
     if anim == "star" and cur_wi >= 0 and words:
         def word_center(wi):
             idxs = [k for k in range(n) if char_widx[k] == wi]
@@ -778,32 +819,36 @@ def draw_current_h(canvas, cx, y_center, text, font,
             if remain < star_fade_out:
                 alpha *= max(0.0, remain / star_fade_out)
 
-        # 旋转：按当前词时长分配角度（词越长转得越慢）；五重对称，star_turn 取 72° 倍数
+        # 当前词时长；过渡时长与（可选）旋转都随词时长自适应
         if cur_wi + 1 < len(w_cs) and w_cs[cur_wi + 1] is not None:
             dur_w = max(1e-3, w_cs[cur_wi + 1] - w_cs[cur_wi])
         else:
             dur_w = max(1e-3, bounce_dur)
         q = min(max((cur_sec - w_cs[cur_wi]) / dur_w, 0.0), 1.0)
-        rot = -90.0 + (cur_wi + q) * star_turn
+        # star_turn=0 朝向固定（官方平滑跟随）；>0 时按词时长旋转，取 72° 倍数
+        rot = -90.0 + (cur_wi + q) * star_turn if star_turn else -90.0
+
+        fill = tuple(star_color)
+        outline = lighten(star_color)
 
         def _draw_star(x, y, a, rot_angle):
             if a <= 4:
                 return
             pts = star_polygon(x, y, star_r, rot=rot_angle)
             aa = int(max(0, min(255, a)))
-            sd.polygon(pts, fill=(255, 214, 88, aa),
-                       outline=(255, 240, 180, aa))
+            sd.polygon(pts, fill=(*fill, aa),
+                       outline=(*outline, aa))
 
         if cur:
             cxx, cyy = cur
             dt = cur_sec - w_cs[cur_wi]
-            # 飞行过渡时长跟随当前词时长：词越长过渡越从容；star_flight 作为下限兜底
+            # 平滑跟随：直线插值过渡，无抛物线弧；时长跟随当前词时长，star_flight 兜底
             flight_dur = min(dur_w, max(star_flight, star_flight_ratio * dur_w))
             p = min(max(dt / flight_dur, 0.0), 1.0) if flight_dur > 1e-6 else 1.0
             if prev and p < 1.0:
                 px, py = prev
                 sx = lerp(px, cxx, p)
-                sy = lerp(py, cyy, p) - star_arc * math.sin(math.pi * p)
+                sy = lerp(py, cyy, p)
             else:
                 sx, sy = cxx, cyy
             star_y = sy - font.size * 0.95
@@ -885,8 +930,9 @@ def draw_lyrics(canvas, cx, cy, lyrics, char_times_map, cur_sec,
                 scroll_threshold=0.85, scroll_ease="smoothstep",
                 align="center", layout="stack", arrange="h",
                 stagger=60, max_w=None, anim="bounce", ease_out=False,
-                star_squash=0.72, star_turn=360.0, star_flight=0.16,
-                star_flight_ratio=0.30,
+                star_squash=0.72, star_turn=0.0, star_flight=0.16,
+                star_flight_ratio=0.30, star_r=11,
+                star_color=STAR_DEFAULT_COLOR,
                 star_fade_in=1.5, star_fade_out=3.0, total_sec=0.0):
     if not lyrics:
         return
@@ -973,6 +1019,7 @@ def draw_lyrics(canvas, cx, cy, lyrics, char_times_map, cur_sec,
                                star_squash=star_squash, star_turn=star_turn,
                                star_flight=star_flight,
                                star_flight_ratio=star_flight_ratio,
+                               star_r=star_r, star_color=star_color,
                                star_fade_in=star_fade_in,
                                star_fade_out=star_fade_out, total_sec=total_sec)
             else:
@@ -989,6 +1036,7 @@ def draw_lyrics(canvas, cx, cy, lyrics, char_times_map, cur_sec,
                                star_squash=star_squash, star_turn=star_turn,
                                star_flight=star_flight,
                                star_flight_ratio=star_flight_ratio,
+                               star_r=star_r, star_color=star_color,
                                star_fade_in=star_fade_in,
                                star_fade_out=star_fade_out, total_sec=total_sec)
             else:
@@ -1087,9 +1135,11 @@ def render(lyrics, char_times_map, total_sec, cfg, out_path):
                             anim=cfg.get("anim", "bounce"),
                             ease_out=cfg.get("ease_out", False),
                             star_squash=cfg.get("star_squash", 0.72),
-                            star_turn=cfg.get("star_turn", 360.0),
+                            star_turn=cfg.get("star_turn", 0.0),
                             star_flight=cfg.get("star_flight", 0.16),
                             star_flight_ratio=cfg.get("star_flight_ratio", 0.30),
+                            star_r=cfg.get("star_r", 11),
+                            star_color=cfg.get("star_color", STAR_DEFAULT_COLOR),
                             star_fade_in=cfg.get("star_fade_in", 1.5),
                             star_fade_out=cfg.get("star_fade_out", 3.0),
                             total_sec=total_sec)
@@ -1134,12 +1184,16 @@ def main():
                     help="星星模式：字被砸下后慢速回弹（缓动出点 ease-out）")
     ap.add_argument("--star-squash", type=float, default=0.72,
                     help="星星模式下压程度：当前词被压到的最低纵向缩放 0.3~1.0，越小越扁（默认 0.72）")
-    ap.add_argument("--star-turn", type=float, default=360.0,
-                    help="星星每词旋转角度（度，默认 360；五重对称建议取 72 的倍数），转速随词时长自适应")
+    ap.add_argument("--star-turn", type=float, default=0.0,
+                    help="星星每词旋转角度（度，默认 0=不转、朝向固定；>0 时随词时长旋转，建议 72 倍数）")
     ap.add_argument("--star-flight-ratio", type=float, default=0.30,
-                    help="词间抛物线飞行过渡占当前词时长比例（默认 0.30），词越长过渡越从容；下限见 --star-flight")
+                    help="词间平滑跟随过渡占当前词时长比例（默认 0.30），词越长过渡越从容；下限见 --star-flight")
     ap.add_argument("--star-flight", type=float, default=0.16,
-                    help="飞行过渡时长下限（秒，默认 0.16），避免超短词过渡瞬间完成")
+                    help="跟随过渡时长下限（秒，默认 0.16），避免超短词瞬间跳位")
+    ap.add_argument("--star-size", type=float, default=11.0,
+                    help="星星半径（px，默认 11）")
+    ap.add_argument("--star-color", default=None,
+                    help="星星颜色：#RRGGBB 或 r,g,b（默认官方亮蓝；预设：亮蓝/金黄/粉红/嫩绿/纯白）")
     ap.add_argument("--star-fade-in", type=float, default=1.5,
                     help="星星开头淡入时长（秒，默认 1.5；仅星星，文字不透明）")
     ap.add_argument("--star-fade-out", type=float, default=3.0,
@@ -1278,9 +1332,25 @@ def main():
         anim=a.anim, ease_out=a.star_ease_out,
         star_squash=a.star_squash, star_turn=a.star_turn,
         star_flight=a.star_flight, star_flight_ratio=a.star_flight_ratio,
+        star_r=a.star_size,
+        star_color=parse_color(a.star_color) if a.star_color else STAR_DEFAULT_COLOR,
         star_fade_in=a.star_fade_in, star_fade_out=a.star_fade_out,
         fatal_error=no_lyrics,
     )
+
+    # 打点表顶层 / star 段覆盖命令行默认值（编辑器 TUI 调好的参数随表保存）
+    if marks:
+        cfg["anim"] = marks.get("anim", cfg["anim"])
+        cfg["ease_out"] = bool(marks.get("ease_out", cfg["ease_out"]))
+        st = marks.get("star") or {}
+        for mk, ck in (("squash", "star_squash"), ("turn", "star_turn"),
+                       ("flight", "star_flight"), ("flight_ratio", "star_flight_ratio"),
+                       ("r", "star_r"), ("fade_in", "star_fade_in"),
+                       ("fade_out", "star_fade_out")):
+            if mk in st:
+                cfg[ck] = st[mk]
+        if "color" in st:
+            cfg["star_color"] = parse_color(st["color"])
 
     print(f"[4/4] 渲染 {int(total_sec * a.fps)} 帧 → {out_path}",
           file=sys.stderr)

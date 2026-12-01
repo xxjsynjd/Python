@@ -21,7 +21,27 @@ import sys
 import time
 
 from LyricsDisplayAI import (split_words, save_marks, load_marks,
-                             marks_path_for, load_lyrics)
+                             marks_path_for, load_lyrics,
+                             STAR_COLOR_PRESETS, STAR_DEFAULT_COLOR,
+                             parse_color)
+
+
+def _hex(rgb):
+    return "#%02x%02x%02x" % tuple(max(0, min(255, int(x))) for x in rgb)
+
+
+# 星星参数默认值（与 LyricsDisplayAI 命令行默认一致）
+def _default_star():
+    return {
+        "squash": 0.72, "turn": 0.0, "flight": 0.16,
+        "flight_ratio": 0.30, "r": 11,
+        "color": _hex(STAR_DEFAULT_COLOR),
+        "fade_in": 1.5, "fade_out": 3.0,
+    }
+
+
+# 旋转角度档位：0=不转，其余为 72° 五重对称倍数
+_TURN_STEPS = [0, 72, 144, 216, 288, 360]
 
 
 def _fmt_t(t):
@@ -150,7 +170,7 @@ def _draw_box(stdscr, top, bottom, left, right):
     stdscr.addch(bottom, right, curses.ACS_LRCORNER)
 
 
-def _main_loop(stdscr, lines, player, marks_path, anim, ease_out):
+def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star):
     curses.curs_set(1)
     stdscr.keypad(True)
     curses.mouseinterval(0)
@@ -196,10 +216,18 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out):
             "audio": os.path.basename(marks_path),
             "anim": anim,
             "ease_out": bool(ease_out),
+            "star": dict(star),
             "lines": [{"text": ln["text"], "words": ln["words"]}
                       for ln in lines],
         }
         save_marks(marks_path, data)
+
+    def color_name():
+        hx = (star.get("color") or "").lower()
+        for name, rgb in STAR_COLOR_PRESETS:
+            if _hex(rgb).lower() == hx:
+                return name
+        return star.get("color", "--")
 
     stdscr.timeout(80)
     msg = ""
@@ -210,14 +238,20 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out):
         total = player.total
 
         # ---- 顶部状态 ----
-        mode_txt = "星星弹跳 star" if anim == "star" else "常规弹跳 bounce"
-        ease_txt = "缓动出点 开" if ease_out else "缓动出点 关"
-        status = (f"  动画: {mode_txt}   {ease_txt}   "
+        mode_txt = "星星 star" if anim == "star" else "弹跳 bounce"
+        ease_txt = "缓出开" if ease_out else "缓出关"
+        status = (f"  动画: {mode_txt}  {ease_txt}  "
                   f"进度: {_fmt_t(player.cur_sec())} / {_fmt_t(total)}")
         stdscr.addstr(0, 0, status[:w - 1], curses.color_pair(3))
+        if anim == "star":
+            star_txt = (f"  颜色:{color_name()}  旋转:{star['turn']:.0f}°  "
+                        f"大小:{star['r']:.0f}  下压:{star['squash']:.2f}  "
+                        f"过渡:{star['flight_ratio']:.2f}  "
+                        f"淡入:{star['fade_in']:.1f}  淡出:{star['fade_out']:.1f}")
+            stdscr.addstr(1, 0, star_txt[:w - 1], curses.color_pair(3))
 
         # ---- 歌词线框区 ----
-        box_top, box_bottom = 2, h - 6
+        box_top, box_bottom = 3, h - 6
         _draw_box(stdscr, box_top, box_bottom, 1, w - 2)
         visible = box_bottom - box_top - 1
         # 当前行居中滚动
@@ -277,8 +311,9 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out):
             pass
 
         # ---- 底部提示 ----
-        help_txt = (" 空格 打点  ←/→ 选词  ↑/↓ 选行  a 播放/暂停  "
-                    "r 归零  m 动画  e 缓出  s 保存  q 退出")
+        help_txt = (" 空格 打点 ←/→ 选词 ↑/↓ 选行 a 播放/暂停 r 归零 "
+                    "m 动画 e 缓出 | c 颜色 t 旋转 -/+ 大小 1/2 下压 "
+                    "3/4 过渡 5/6 淡入 7/8 淡出 s 保存 q 退出")
         stdscr.addstr(h - 2, 1, help_txt[:w - 2], curses.A_DIM)
         if msg:
             stdscr.addstr(h - 1, 1, msg[:w - 2], curses.color_pair(3))
@@ -343,6 +378,41 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out):
         elif ch in (ord("e"), ord("E")):
             ease_out = not ease_out
             dirty = True
+        elif ch in (ord("c"), ord("C")):
+            # 颜色循环（预设）
+            cur = (star.get("color") or "").lower()
+            idx = next((i for i, (_, rgb) in enumerate(STAR_COLOR_PRESETS)
+                        if _hex(rgb).lower() == cur), -1)
+            nxt = STAR_COLOR_PRESETS[(idx + 1) % len(STAR_COLOR_PRESETS)]
+            star["color"] = _hex(nxt[1])
+            dirty = True
+            msg = f"星星颜色: {nxt[0]}"
+        elif ch in (ord("t"), ord("T")):
+            idx = next((i for i, v in enumerate(_TURN_STEPS)
+                        if abs(v - star["turn"]) < 1e-6), -1)
+            star["turn"] = _TURN_STEPS[(idx + 1) % len(_TURN_STEPS)]
+            dirty = True
+            msg = f"每词旋转: {star['turn']:.0f}°"
+        elif ch in (ord("="), ord("+")):
+            star["r"] = min(20, star["r"] + 1); dirty = True
+        elif ch in (ord("-"), ord("_")):
+            star["r"] = max(6, star["r"] - 1); dirty = True
+        elif ch == ord("2"):
+            star["squash"] = min(1.0, round(star["squash"] + 0.05, 2)); dirty = True
+        elif ch == ord("1"):
+            star["squash"] = max(0.30, round(star["squash"] - 0.05, 2)); dirty = True
+        elif ch == ord("4"):
+            star["flight_ratio"] = min(1.0, round(star["flight_ratio"] + 0.05, 2)); dirty = True
+        elif ch == ord("3"):
+            star["flight_ratio"] = max(0.10, round(star["flight_ratio"] - 0.05, 2)); dirty = True
+        elif ch == ord("6"):
+            star["fade_in"] = min(5.0, round(star["fade_in"] + 0.25, 2)); dirty = True
+        elif ch == ord("5"):
+            star["fade_in"] = max(0.0, round(star["fade_in"] - 0.25, 2)); dirty = True
+        elif ch == ord("8"):
+            star["fade_out"] = min(6.0, round(star["fade_out"] + 0.5, 2)); dirty = True
+        elif ch == ord("7"):
+            star["fade_out"] = max(0.0, round(star["fade_out"] - 0.5, 2)); dirty = True
         elif ch in (ord("s"), ord("S")):
             save()
             msg = f"已保存打点表 → {marks_path}"
@@ -367,12 +437,18 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out):
 def run_editor(audio_path, lyrics, marks_path, marks=None,
                anim="bounce", ease_out=False, lang="zh", total_sec=0.0):
     lines = _build_lines(lyrics, marks)
+    star = _default_star()
     if marks:
         anim = marks.get("anim", anim)
         ease_out = bool(marks.get("ease_out", ease_out))
+        st = marks.get("star") or {}
+        for k in star:
+            if k in st:
+                star[k] = st[k]
+        star["color"] = _hex(parse_color(star["color"]))
     player = Player(audio_path, total_sec)
     print(f"  编辑器: {len(lines)} 行, 打点表 {marks_path}", file=sys.stderr)
-    curses.wrapper(_main_loop, lines, player, marks_path, anim, ease_out)
+    curses.wrapper(_main_loop, lines, player, marks_path, anim, ease_out, star)
 
 
 def _cli():
