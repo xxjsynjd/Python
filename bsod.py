@@ -41,8 +41,9 @@ _CODE_MAP = {
     "FileExistsError": "FILE_EXISTS",
     "PermissionError": "ACCESS_DENIED",
     "ZeroDivisionError": "DIVIDE_BY_ZERO",
-    "ImportError": "IMPORT_FAILURE",
-    "ModuleNotFoundError": "MODULE_NOT_FOUND",
+    "ImportError": "LIBRARY_IMPORT_ERROR",
+    "ModuleNotFoundError": "LIBRARY_IMPORT_ERROR",
+    "LibraryImportError": "LIBRARY_IMPORT_ERROR",
     "RuntimeError": "RUNTIME_FAULT",
     "OSError": "IO_DEVICE_ERROR",
     "CriticalSoftwareNotFoundError": "CRITICAL_SOFTWARE_NOTFOUND",
@@ -56,6 +57,10 @@ class CriticalSoftwareNotFoundError(RuntimeError):
 
 class AudioError(RuntimeError):
     """音频解码 / 读取 / 处理失败时抛出（文件可打开但音频流异常、解码失败、无有效音频）。"""
+
+
+class LibraryImportError(ImportError):
+    """第三方库 / 模块导入失败时抛出。"""
 
 
 def require_software(*names):
