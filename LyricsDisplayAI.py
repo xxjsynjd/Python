@@ -13,6 +13,7 @@ LyricsDisplayAI.py —— 歌词显示（AI 对齐 + 上滑 + 对齐/排版/排�
 """
 
 import argparse
+import json
 import math
 import os
 import re
@@ -405,6 +406,89 @@ def collapse_to_words(text, row):
     return out
 
 
+WORD_RE = re.compile(r"[A-Za-z0-9]+(?:[.\-'][A-Za-z0-9]+)*|\S")
+
+
+def split_words(text):
+    """把一行文本按空格切成词，返回 [(word, c_start, c_end), ...]（字符区间左闭右开）。"""
+    return [(m.group(0), m.start(), m.end())
+            for m in WORD_RE.finditer(text)]
+
+
+def marks_path_for(audio_path, marks_arg=None):
+    if marks_arg:
+        return marks_arg
+    base = os.path.splitext(audio_path)[0]
+    return base + ".words.json"
+
+
+def load_marks(path):
+    """读取词级打点表；文件缺失或损坏返回 None。不清空、不修改原文件。"""
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("lines"), list):
+            return data
+    except Exception as e:
+        print(f"  打点表读取失败: {e}", file=sys.stderr)
+    return None
+
+
+def save_marks(path, data):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def marks_to_char_times(lyrics, marks):
+    """按手动词级打点表生成 char_times_map：词内字符共享该词打点起点；
+    未打点到的词在句长内均分兜底。返回 {行号: [(ch, cs, ce), ...]}。"""
+    mlines = marks.get("lines", []) if marks else []
+    cmap = {}
+    for i, (t, txt) in enumerate(lyrics):
+        t_end = lyrics[i + 1][0] if i + 1 < len(lyrics) else t + 4.0
+        mline = mlines[i] if i < len(mlines) else None
+        mwords = mline.get("words", []) if mline else []
+        words = split_words(txt)
+
+        # 每词打点时间（None 表示未打点）
+        w_times = []
+        for wi in range(len(words)):
+            if wi < len(mwords) and mwords[wi].get("t") is not None:
+                try:
+                    w_times.append(float(mwords[wi]["t"]))
+                    continue
+                except (TypeError, ValueError):
+                    pass
+            w_times.append(None)
+
+        # 未打点词：按句内位置均分兜底
+        n_w = max(len(words), 1)
+        for wi, wt in enumerate(w_times):
+            if wt is None:
+                w_times[wi] = t + (t_end - t) * wi / n_w
+
+        # 字符 -> 所属词索引
+        char_w = [-1] * len(txt)
+        for wi, (_, a, b) in enumerate(words):
+            for k in range(a, min(b, len(txt))):
+                char_w[k] = wi
+
+        row = []
+        for k, ch in enumerate(txt):
+            wi = char_w[k]
+            if wi >= 0:
+                cs = w_times[wi]
+                ce = w_times[wi + 1] if wi + 1 < len(w_times) else t_end
+            else:
+                cs = t
+                ce = t_end
+            row.append((ch, cs, ce))
+        cmap[i] = row
+    return cmap
+
+
 def char_bounce(cur_sec, t_start, max_scale=1.35, duration=0.18):
     dt = cur_sec - t_start
     if dt < 0 or dt >= duration or duration <= 1e-6:
@@ -418,6 +502,32 @@ def char_bounce(cur_sec, t_start, max_scale=1.35, duration=0.18):
         e = (p - rise) / (1 - rise)
         amp = math.cos(e * math.pi / 2)
     return 1.0 + (max_scale - 1.0) * amp, -8.0 * amp
+
+
+def squash_scale(dt, dur, squash=0.7, ease_out=False):
+    """星星模式：词被砸下后的垂直回弹，返回 sy 缩放。
+    dt<0 未唱到为 1；p=0 立刻压到 squash，随后回弹；ease_out 开启时先快后慢（缓动出点）。"""
+    if dt < 0 or dur <= 1e-6:
+        return 1.0
+    p = min(dt / dur, 1.0)
+    e = 1.0 - (1.0 - p) ** 3 if ease_out else p
+    return squash + (1.0 - squash) * e
+
+
+def star_polygon(cx, cy, r_out, r_in=None, points=5, rot=-90.0):
+    """五角星顶点坐标。"""
+    if r_in is None:
+        r_in = r_out * 0.45
+    pts = []
+    for i in range(points * 2):
+        r = r_out if i % 2 == 0 else r_in
+        ang = math.radians(rot + i * 180.0 / points)
+        pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+    return pts
+
+
+def lerp(a, b, p):
+    return a + (b - a) * p
 
 
 def _text_bbox(font, text):
@@ -530,8 +640,10 @@ def draw_current_h(canvas, cx, y_center, text, font,
                    char_times, cur_sec,
                    base_col, hl_col, shadow_col,
                    bounce_scale=1.35, bounce_dur=0.18,
-                   align="center", max_w=None):
-    """横排当前句：逐字弹跳；超出 max_w 时自动折成多行。"""
+                   align="center", max_w=None,
+                   anim="bounce", ease_out=False,
+                   star_flight=0.16, star_arc=20.0, star_r=11):
+    """横排当前句；anim=bounce 逐字/整词弹跳，anim=star 酷狗式星星弹跳+字形下压。"""
     n = len(text)
     if n == 0:
         return
@@ -560,6 +672,22 @@ def draw_current_h(canvas, cx, y_center, text, font,
     layer_h = int(lh * len(lines_idx)) + pad * 2
     layer = Image.new("RGBA", (layer_w, layer_h), (0, 0, 0, 0))
 
+    # 词级分组（星星模式按词下压与跳跃）
+    words = split_words(text)
+    char_widx = [-1] * n
+    for wi, (_, a, b) in enumerate(words):
+        for k in range(a, min(b, n)):
+            char_widx[k] = wi
+    w_cs = [None] * len(words)
+    for wi, (_, a, b) in enumerate(words):
+        if a < len(char_times):
+            w_cs[wi] = char_times[a][1]
+    cur_wi = -1
+    for wi in range(len(words)):
+        if w_cs[wi] is not None and cur_sec >= w_cs[wi]:
+            cur_wi = wi
+
+    char_xy = [(0.0, 0.0)] * n
     for k in range(n):
         ch = text[k]
         if k < len(char_times):
@@ -579,15 +707,28 @@ def draw_current_h(canvas, cx, y_center, text, font,
             row_x = layer_w - pad - row_w[j]
         char_cx_layer = row_x + char_prefix[k] + cw / 2
         char_cy_layer = pad + lh * (j + 0.5)
+        char_xy[k] = (char_cx_layer, char_cy_layer)
 
-        if is_punct(ch):
-            sx = sy = 1.0
-            dy = 0.0
+        wi = char_widx[k]
+        if anim == "star" and wi >= 0:
+            dt = cur_sec - w_cs[wi]
+            is_sung = cur_sec >= w_cs[wi]
+            if is_punct(ch):
+                sx = sy = 1.0
+                dy = 0.0
+            else:
+                sy = squash_scale(dt, bounce_dur, squash=0.72,
+                                  ease_out=ease_out)
+                sx = 1.0
+                dy = 0.0
         else:
-            sx, dy = char_bounce(cur_sec, cs, bounce_scale, bounce_dur)
-            sy = sx
-
-        is_sung = cur_sec >= cs
+            if is_punct(ch):
+                sx = sy = 1.0
+                dy = 0.0
+            else:
+                sx, dy = char_bounce(cur_sec, cs, bounce_scale, bounce_dur)
+                sy = sx
+            is_sung = cur_sec >= cs
         col = hl_col if is_sung else base_col
 
         pad_c = int(ch_h) + 8
@@ -607,6 +748,37 @@ def draw_current_h(canvas, cx, y_center, text, font,
         paste_x = char_cx_layer - cimg.width / 2
         paste_y = char_cy_layer - cimg.height / 2 + dy
         layer.alpha_composite(cimg, (int(paste_x), int(paste_y)))
+
+    # 星星：从上一已唱词抛物线跳到当前词上方
+    if anim == "star" and cur_wi >= 0 and words:
+        def word_center(wi):
+            idxs = [k for k in range(n) if char_widx[k] == wi]
+            if not idxs:
+                return None
+            x = sum(char_xy[k][0] for k in idxs) / len(idxs)
+            y = sum(char_xy[k][1] for k in idxs) / len(idxs)
+            return x, y
+
+        cur = word_center(cur_wi)
+        prev_wi = cur_wi - 1
+        while prev_wi >= 0 and word_center(prev_wi) is None:
+            prev_wi -= 1
+        prev = word_center(prev_wi) if prev_wi >= 0 else None
+        if cur:
+            cxx, cyy = cur
+            dt = cur_sec - w_cs[cur_wi]
+            p = min(max(dt / star_flight, 0.0), 1.0) if star_flight > 1e-6 else 1.0
+            if prev and p < 1.0:
+                px, py = prev
+                sx = lerp(px, cxx, p)
+                sy = lerp(py, cyy, p) - star_arc * math.sin(math.pi * p)
+            else:
+                sx, sy = cxx, cyy
+            star_y = sy - font.size * 0.95
+            sd = ImageDraw.Draw(layer)
+            pts = star_polygon(sx, star_y, star_r)
+            sd.polygon(pts, fill=(255, 214, 88, 255),
+                       outline=(255, 240, 180, 255))
 
     if align == "center":
         layer_x = cx - layer_w / 2
@@ -683,7 +855,7 @@ def draw_lyrics(canvas, cx, cy, lyrics, char_times_map, cur_sec,
                 bounce_scale=1.35, bounce_dur=0.18,
                 scroll_threshold=0.85, scroll_ease="smoothstep",
                 align="center", layout="stack", arrange="h",
-                stagger=60, max_w=None):
+                stagger=60, max_w=None, anim="bounce", ease_out=False):
     if not lyrics:
         return
     times = [t for t, _ in lyrics]
@@ -764,7 +936,8 @@ def draw_lyrics(canvas, cx, cy, lyrics, char_times_map, cur_sec,
                 draw_current_h(canvas, x, y, text, font_cur,
                                char_times_map[i], cur_sec,
                                COL_NOW_BASE, COL_NOW_HL, COL_SHADOW,
-                               bounce_scale, bounce_dur, align, max_w)
+                               bounce_scale, bounce_dur, align, max_w,
+                               anim=anim, ease_out=ease_out)
             else:
                 col = COL_PAST if i < idx else COL_FUTURE
                 draw_line_h(canvas, x, y, text, font_other,
@@ -774,7 +947,8 @@ def draw_lyrics(canvas, cx, cy, lyrics, char_times_map, cur_sec,
                 draw_current_h(canvas, x, y, text, font_cur,
                                char_times_map[i], cur_sec,
                                COL_NOW_BASE, COL_NOW_HL, COL_SHADOW,
-                               bounce_scale, bounce_dur, align, max_w)
+                               bounce_scale, bounce_dur, align, max_w,
+                               anim=anim, ease_out=ease_out)
             else:
                 col = COL_PAST if i < idx else COL_FUTURE
                 draw_line_h(canvas, x, y, text, font_other,
@@ -867,7 +1041,9 @@ def render(lyrics, char_times_map, total_sec, cfg, out_path):
                             layout=cfg["layout"],
                             arrange=cfg["arrange"],
                             stagger=cfg["stagger"],
-                            max_w=max_w)
+                            max_w=max_w,
+                            anim=cfg.get("anim", "bounce"),
+                            ease_out=cfg.get("ease_out", False))
             proc.stdin.write(canvas.convert("RGB").tobytes("raw", "RGB"))
             if i % report == 0:
                 print(f"\r渲染中… {i * 100 // n_frames:3d}%",
@@ -899,6 +1075,14 @@ def main():
                     help="手动指定 .lrc 文件路径")
     ap.add_argument("--bounce-by", choices=["char", "word"], default="char",
                     help="高亮/弹跳粒度：char=逐字母跳动（默认）；word=整词同步变色与弹跳")
+    ap.add_argument("-m", "--editor", action="store_true",
+                    help="打开终端歌词/节拍编辑器（鼠标选词、空格词级打点），打点表保存后退出")
+    ap.add_argument("--marks", default=None,
+                    help="词级打点表路径（默认与音频同名 .words.json）")
+    ap.add_argument("--anim", choices=["bounce", "star"], default="bounce",
+                    help="跳动动画：bounce=常规弹跳（默认）；star=酷狗式星星弹跳+字形下压")
+    ap.add_argument("--star-ease-out", dest="star_ease_out", action="store_true",
+                    help="星星模式：字被砸下后慢速回弹（缓动出点 ease-out）")
     ap.add_argument("--font", default=None, help="中文字体路径")
     ap.add_argument("--font-size-cur", type=int, default=52, help="当前高亮行字号（px）")
     ap.add_argument("--font-size-other", type=int, default=36, help="其它行字号（px）")
@@ -949,45 +1133,67 @@ def main():
         for t, txt in lyrics[:3]:
             print(f"      [{t:6.2f}s] {txt}", file=sys.stderr)
 
+    marks_path = marks_path_for(a.input, a.marks)
+    marks = load_marks(marks_path)
+
+    # -m：进入终端歌词/节拍编辑器，打点保存后退出，不渲染视频
+    if a.editor:
+        if no_lyrics:
+            raise SystemExit("无歌词，无法打开编辑器")
+        import LyricsEditor
+        LyricsEditor.run_editor(a.input, lyrics, marks_path,
+                                marks=marks, anim=a.anim,
+                                ease_out=a.star_ease_out, lang=a.lang,
+                                total_sec=total_sec)
+        return
+
     char_times_map = {}
     if not no_lyrics:
-        align_path = a.input
-        if a.vocals and os.path.isfile(a.vocals):
-            align_path = a.vocals
-            print(f"      人声轨: {a.vocals}", file=sys.stderr)
-        elif a.auto_vocals:
-            vp = find_or_create_vocals(a.input, a.cache_dir)
-            if vp:
-                align_path = vp
-                print(f"      使用人声: {vp}", file=sys.stderr)
-            else:
-                print("      分离失败，退回原曲", file=sys.stderr)
-
-        print("[3/4] AI 逐字对齐", file=sys.stderr)
-        print(f"      跳动粒度: {'整词同步' if a.bounce_by == 'word' else '逐字母'}",
-              file=sys.stderr)
-        char_times = align_words_with_whisper(align_path, lyrics,
-                                              a.model, a.lang,
-                                              unit=a.bounce_by)
-
-        if char_times:
-            pos = 0
-            for i, (t, txt) in enumerate(lyrics):
-                n = len(txt)
-                row = char_times[pos:pos + n]
-                if a.bounce_by == "word":
-                    row = collapse_to_words(txt, row)
-                char_times_map[i] = row
-                pos += n
-            print(f"      对齐 {len(char_times)} 个字", file=sys.stderr)
+        has_marks = bool(marks) and any(
+            w.get("t") is not None
+            for line in marks.get("lines", [])
+            for w in line.get("words", []))
+        if has_marks:
+            char_times_map = marks_to_char_times(lyrics, marks)
+            print("      使用手动词级打点表", file=sys.stderr)
         else:
-            for i, (t, txt) in enumerate(lyrics):
-                t_end = lyrics[i + 1][0] if i + 1 < len(lyrics) else t + 4.0
-                n = len(txt)
-                step = (t_end - t) / max(n, 1)
-                char_times_map[i] = [(txt[k], t + k * step, t + (k + 1) * step)
-                                     for k in range(n)]
-            print("      使用均匀分配（无 AI 时间戳）", file=sys.stderr)
+            align_path = a.input
+            if a.vocals and os.path.isfile(a.vocals):
+                align_path = a.vocals
+                print(f"      人声轨: {a.vocals}", file=sys.stderr)
+            elif a.auto_vocals:
+                vp = find_or_create_vocals(a.input, a.cache_dir)
+                if vp:
+                    align_path = vp
+                    print(f"      使用人声: {vp}", file=sys.stderr)
+                else:
+                    print("      分离失败，退回原曲", file=sys.stderr)
+
+            print("[3/4] AI 逐字对齐", file=sys.stderr)
+            print(f"      跳动粒度: {'整词同步' if a.bounce_by == 'word' else '逐字母'}",
+                  file=sys.stderr)
+            char_times = align_words_with_whisper(align_path, lyrics,
+                                                  a.model, a.lang,
+                                                  unit=a.bounce_by)
+
+            if char_times:
+                pos = 0
+                for i, (t, txt) in enumerate(lyrics):
+                    n = len(txt)
+                    row = char_times[pos:pos + n]
+                    if a.bounce_by == "word":
+                        row = collapse_to_words(txt, row)
+                    char_times_map[i] = row
+                    pos += n
+                print(f"      对齐 {len(char_times)} 个字", file=sys.stderr)
+            else:
+                for i, (t, txt) in enumerate(lyrics):
+                    t_end = lyrics[i + 1][0] if i + 1 < len(lyrics) else t + 4.0
+                    n = len(txt)
+                    step = (t_end - t) / max(n, 1)
+                    char_times_map[i] = [(txt[k], t + k * step, t + (k + 1) * step)
+                                         for k in range(n)]
+                print("      使用均匀分配（无 AI 时间戳）", file=sys.stderr)
     else:
         print("[3/4] 跳过 AI 对齐（无歌词）", file=sys.stderr)
 
@@ -1008,6 +1214,7 @@ def main():
         arrange=a.arrange,
         stagger=a.stagger,
         width_ratio=a.width_ratio,
+        anim=a.anim, ease_out=a.star_ease_out,
         fatal_error=no_lyrics,
     )
 
