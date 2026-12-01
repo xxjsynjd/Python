@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 
+import bsod
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
@@ -343,7 +344,7 @@ def main():
     args = ap.parse_args()
 
     if not FFMPEG:
-        raise SystemExit("未找到 ffmpeg，请先安装并加入 PATH")
+        raise bsod.CriticalSoftwareNotFoundError("未找到 ffmpeg，请先安装并加入 PATH")
 
     if args.release <= 0:
         raise SystemExit("--release 必须大于 0")

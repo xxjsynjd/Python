@@ -6,6 +6,7 @@
     python spectrum_2d.py song.mp3 -o out.mp4 --bands 64 --release 0.4
 """
 import argparse, math, os, shutil, subprocess, sys
+import bsod
 import numpy as np
 from PIL import Image
 
@@ -186,7 +187,7 @@ def main():
     ap.add_argument("--seg", type=int, default=6, help="电平条分段刻痕数（0=不分段）")
     a = ap.parse_args()
 
-    if not FFMPEG: raise SystemExit("未找到 ffmpeg")
+    if not FFMPEG: raise bsod.CriticalSoftwareNotFoundError("未找到 ffmpeg")
     out = a.output or (os.path.splitext(os.path.basename(a.input))[0] + "_spec.mp4")
 
     print("[1/4] 读取音频", file=sys.stderr)

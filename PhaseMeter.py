@@ -18,6 +18,7 @@ import os
 import shutil
 import subprocess
 import sys
+import bsod
 import numpy as np
 from PIL import Image, ImageDraw
 
@@ -59,7 +60,7 @@ def load_audio(path):
     if not os.path.isfile(path):
         raise SystemExit(f"找不到文件: {path}")
     if not FFMPEG or not FFPROBE:
-        raise SystemExit("需要 ffmpeg 和 ffprobe")
+        raise bsod.CriticalSoftwareNotFoundError("需要 ffmpeg 和 ffprobe")
     return _decode_ffmpeg(path)
 
 # ==========================================================================
@@ -272,7 +273,7 @@ def main():
                     help="波形缩放比例")
     a = ap.parse_args()
     if not FFMPEG:
-        raise SystemExit("未找到 ffmpeg")
+        raise bsod.CriticalSoftwareNotFoundError("未找到 ffmpeg")
     out_path = a.output
     if out_path is None:
         base = os.path.splitext(os.path.basename(a.input))[0]

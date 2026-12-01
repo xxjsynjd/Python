@@ -45,7 +45,23 @@ _CODE_MAP = {
     "ModuleNotFoundError": "MODULE_NOT_FOUND",
     "RuntimeError": "RUNTIME_FAULT",
     "OSError": "IO_DEVICE_ERROR",
+    "CriticalSoftwareNotFoundError": "CRITICAL_SOFTWARE_NOTFOUND",
 }
+
+
+class CriticalSoftwareNotFoundError(RuntimeError):
+    """关键外部软件 / 依赖未安装或不在 PATH 时抛出（如 ffmpeg、ffprobe、mpv）。"""
+
+
+def require_software(*names):
+    """检测外部可执行软件是否在 PATH 中；缺失则抛 CriticalSoftwareNotFoundError。
+
+    :param names: 可执行文件名，如 require_software("ffmpeg", "ffprobe")
+    """
+    missing = [n for n in names if not shutil.which(n)]
+    if missing:
+        raise CriticalSoftwareNotFoundError(
+            "未找到关键软件: " + ", ".join(missing))
 
 
 def _disp_width(text):

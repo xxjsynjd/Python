@@ -33,6 +33,7 @@ import shutil
 import subprocess
 import sys
 
+import bsod
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
@@ -451,7 +452,7 @@ def main():
     args = ap.parse_args()
 
     if not FFMPEG:
-        raise SystemExit("未找到 ffmpeg，请先安装并加入 PATH")
+        raise bsod.CriticalSoftwareNotFoundError("未找到 ffmpeg，请先安装并加入 PATH")
 
     # —— 预设为基线，命令行显式参数覆盖预设 ——
     preset = load_preset(args.preset)
