@@ -600,8 +600,35 @@ def lighten(rgb, f=0.45):
 STROKE_DIRS = [(dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy]
 
 
+def _mask_dilate(mask, w):
+    """二值字形 mask 按八方向膨胀 w px。"""
+    a = np.asarray(mask)
+    if w <= 0:
+        return a
+    out = a.copy()
+    for dx, dy in STROKE_DIRS:
+        out = np.maximum(out, np.roll(np.roll(a, dy * w, axis=0),
+                                       dx * w, axis=1))
+    return out
+
+
+def _mask_erode(mask, w):
+    """二值字形 mask 按八方向腐蚀 w px。"""
+    a = np.asarray(mask)
+    if w <= 0:
+        return a
+    out = a.copy()
+    for dx, dy in STROKE_DIRS:
+        out = np.minimum(out, np.roll(np.roll(a, dy * w, axis=0),
+                                      dx * w, axis=1))
+    return out
+
+
 def parse_strokes(raw):
-    """解析描边/发光层列表；每层 {type: stroke|glow, color, width}。非法项回退默认。"""
+    """解析描边/发光层列表；每层 {type, color, width, position}。非法项回退默认。
+
+    position: outer(外侧 ]) / center(居中) / inner(内侧 [)；发光恒为外扩。
+    """
     out = []
     for item in raw or []:
         if not isinstance(item, dict):
@@ -609,12 +636,16 @@ def parse_strokes(raw):
         typ = item.get("type", "stroke")
         if typ not in ("stroke", "glow"):
             typ = "stroke"
+        pos = item.get("position", "outer")
+        if pos not in ("outer", "center", "inner"):
+            pos = "outer"
         col = parse_color(item.get("color"))
         try:
             w = float(item.get("width", 2))
         except (TypeError, ValueError):
             w = 2.0
-        out.append({"type": typ, "color": col, "width": max(0.0, min(w, 20.0))})
+        out.append({"type": typ, "color": col,
+                    "width": max(0.0, min(w, 20.0)), "position": pos})
     return out
 
 
@@ -834,19 +865,33 @@ def draw_current_h(canvas, cx, y_center, text, font,
         ox = pad_c - bbox[0]
         oy = pad_c - bbox[1]
         cd.text((ox + 2, oy + 2), ch, font=font, fill=shadow_col)
-        # 多层描边/发光（列表顺序从下到上）
+        # 字形二值 mask，供多层描边/发光按位置派生边缘
+        gm = Image.new("L", cimg.size, 0)
+        ImageDraw.Draw(gm).text((ox, oy), ch, font=font, fill=255)
+        gm_arr = np.asarray(gm)
         for st in strokes:
             w = int(round(st["width"]))
             if w <= 0:
                 continue
             sc = st["color"]
+            pos = st.get("position", "outer")
             if st["type"] == "glow":
-                alpha, radius = 110, w + 1
-            else:
-                alpha, radius = 255, w
-            for dx, dy in STROKE_DIRS:
-                cd.text((ox + dx * radius, oy + dy * radius), ch,
-                        font=font, fill=(sc[0], sc[1], sc[2], alpha))
+                alpha, edge = 110, _mask_dilate(gm_arr, w + 1)
+            elif pos == "inner":
+                alpha = 255
+                er = _mask_erode(gm_arr, w)
+                edge = np.where(gm_arr > er, 255, 0).astype(np.uint8)
+            elif pos == "center":
+                alpha = 255
+                edge = _mask_dilate(gm_arr, max(1, w // 2))
+            else:  # outer 外侧
+                alpha = 255
+                d = _mask_dilate(gm_arr, w)
+                edge = np.where(d > gm_arr, 255, 0).astype(np.uint8)
+            lay = np.zeros((cimg.size[1], cimg.size[0], 4), dtype=np.uint8)
+            lay[..., 0], lay[..., 1], lay[..., 2] = sc[0], sc[1], sc[2]
+            lay[..., 3] = (edge.astype(np.float64) * alpha / 255).astype(np.uint8)
+            cimg.alpha_composite(Image.fromarray(lay, "RGBA"))
         cd.text((ox, oy), ch, font=font, fill=col)
 
         if abs(sx - 1.0) > 1e-3 or abs(sy - 1.0) > 1e-3:

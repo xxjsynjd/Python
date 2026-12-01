@@ -54,9 +54,14 @@ def _default_star():
 # 描边/发光层宽度范围（px）
 _STROKE_W_MIN, _STROKE_W_MAX = 1, 10
 
+# 描边位置：outer 外侧 ] / center 居中 / inner 内侧 [
+_STROKE_POS = ["outer", "center", "inner"]
+_POS_LABEL = {"outer": "]", "center": "中", "inner": "["}
+
 
 def _default_stroke():
-    return {"type": "stroke", "color": "#ff0000", "width": 3}
+    return {"type": "stroke", "color": "#ff0000", "width": 3,
+            "position": "outer"}
 
 
 def _norm_stroke(item):
@@ -66,13 +71,16 @@ def _norm_stroke(item):
     typ = item.get("type", "stroke")
     if typ not in ("stroke", "glow"):
         typ = "stroke"
+    pos = item.get("position", "outer")
+    if pos not in _STROKE_POS:
+        pos = "outer"
     col = _hex(parse_color(item.get("color")))
     try:
         w = float(item.get("width", 3))
     except (TypeError, ValueError):
         w = 3.0
     w = max(_STROKE_W_MIN, min(_STROKE_W_MAX, w))
-    return {"type": typ, "color": col, "width": w}
+    return {"type": typ, "color": col, "width": w, "position": pos}
 
 
 def _norm_strokes(raw):
@@ -267,7 +275,7 @@ def _strokes_page(stdscr, strokes):
             stdscr.addstr(y, 2 + _text_w(head), buf or "_", curses.A_UNDERLINE)
 
         hy = 4
-        stdscr.addstr(hy, 2, "#  ↕  -  类型  色块 颜色      粗细  滑块",
+        stdscr.addstr(hy, 2, "#  ↕  -  类型 位置 色块 颜色      粗细  滑块",
                       curses.A_DIM)
 
         for i, st in enumerate(strokes):
@@ -276,6 +284,8 @@ def _strokes_page(stdscr, strokes):
                 break
             mark = ">" if i == sel else " "
             typ = "发光" if st["type"] == "glow" else "描边"
+            pos = st.get("position", "outer")
+            pos_lbl = _POS_LABEL.get(pos, "]")
             col = st["color"]
             wd = st["width"]
             x = 2
@@ -291,6 +301,9 @@ def _strokes_page(stdscr, strokes):
             stdscr.addstr(ry, x, typ, curses.color_pair(3))
             hits.append(("type", ry, x, x + _text_w(typ)))
             x += _text_w(typ) + 2
+            stdscr.addstr(ry, x, pos_lbl, curses.color_pair(8))
+            hits.append(("pos", ry, x, x + _text_w(pos_lbl)))
+            x += _text_w(pos_lbl) + 2
             stdscr.addstr(ry, x, "██", curses.A_REVERSE)
             hits.append(("color", ry, x, x + 2))
             x += 4
@@ -316,7 +329,7 @@ def _strokes_page(stdscr, strokes):
         elif reorder:
             tip = "排序中：↑↓ 移动该层，回车确认"
         else:
-            tip = "↑↓ 选层  回车排序  t 类型  点击色块/数字编辑  - 删除  Esc 返回"
+            tip = "↑↓ 选层  回车排序  t 类型  p 位置(]中[)  点击色块/数字编辑  - 删除  Esc 返回"
         if msg:
             tip = msg
         stdscr.addstr(ty, 2, tip[:w - 3], curses.color_pair(3))
@@ -357,6 +370,10 @@ def _strokes_page(stdscr, strokes):
             elif zone == "type":
                 st = strokes[sel]
                 st["type"] = "glow" if st["type"] == "stroke" else "stroke"
+            elif zone == "pos":
+                st = strokes[sel]
+                pi = _STROKE_POS.index(st.get("position", "outer"))
+                st["position"] = _STROKE_POS[(pi + 1) % len(_STROKE_POS)]
             elif zone == "color":
                 mode = "color"
                 buf = strokes[sel]["color"].lstrip("#")
@@ -452,6 +469,11 @@ def _strokes_page(stdscr, strokes):
             if strokes:
                 st = strokes[sel]
                 st["type"] = "glow" if st["type"] == "stroke" else "stroke"
+        elif ch in (ord("p"), ord("P")):
+            if strokes:
+                st = strokes[sel]
+                pi = _STROKE_POS.index(st.get("position", "outer"))
+                st["position"] = _STROKE_POS[(pi + 1) % len(_STROKE_POS)]
         elif ch in (ord("-"), ord("x"), ord("X")):
             if strokes:
                 del strokes[sel]
