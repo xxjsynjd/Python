@@ -231,7 +231,7 @@ def find_or_create_vocals(audio_path, cache_dir=".vocals_cache"):
 
 
 def align_words_with_whisper(audio_path, lrc_lines, model_size="base",
-                             lang="zh"):
+                             lang="zh", unit="char"):
     engine = None
     try:
         from faster_whisper import WhisperModel
@@ -304,8 +304,12 @@ def align_words_with_whisper(audio_path, lrc_lines, model_size="base",
                 if char_idx >= total_chars:
                     break
                 ch = line_text[char_idx]
-                cs = ws + (we - ws) * j / span
-                ce = ws + (we - ws) * (j + 1) / span
+                if unit == "word":
+                    # 整词模式：词内所有字符共享词的起止时间，整词同步变色/弹跳
+                    cs, ce = ws, we
+                else:
+                    cs = ws + (we - ws) * j / span
+                    ce = ws + (we - ws) * (j + 1) / span
                 char_times.append((ch, cs, ce))
                 char_idx += 1
 
@@ -374,6 +378,31 @@ def load_mono_font(size):
 
 def is_punct(ch):
     return ch in "，。！？、；：,.!?;:—… \t\n\"'（）()《》【】"
+
+
+def collapse_to_words(text, row):
+    """整词模式：按空格分词，词内所有字符共享该词的起止时间，整词同步变色/弹跳。
+    词边界以 LRC 文本空格为准，避免 Whisper 子词切分造成半词高亮。
+    row: [(ch, cs, ce), ...] 与 text 等长。"""
+    out = list(row)
+    n = len(text)
+    k = 0
+    while k < n:
+        if text[k] == " ":
+            k += 1
+            continue
+        j = k
+        while j < n and text[j] != " ":
+            j += 1
+        if k < len(row) and j - 1 < len(row):
+            ws = row[k][1]
+            we = row[j - 1][2]
+            for p in range(k, j):
+                if p < len(row):
+                    ch, _, _ = row[p]
+                    out[p] = (ch, ws, we)
+        k = j
+    return out
 
 
 def char_bounce(cur_sec, t_start, max_scale=1.35, duration=0.18):
@@ -868,6 +897,8 @@ def main():
     ap.add_argument("--vocals", default=None, help="直接指定已分离好的人声音频文件（跳过分离）")
     ap.add_argument("--lrc", default=None,
                     help="手动指定 .lrc 文件路径")
+    ap.add_argument("--bounce-by", choices=["char", "word"], default="char",
+                    help="高亮/弹跳粒度：char=逐字母跳动（默认）；word=整词同步变色与弹跳")
     ap.add_argument("--font", default=None, help="中文字体路径")
     ap.add_argument("--font-size-cur", type=int, default=52, help="当前高亮行字号（px）")
     ap.add_argument("--font-size-other", type=int, default=36, help="其它行字号（px）")
@@ -933,14 +964,20 @@ def main():
                 print("      分离失败，退回原曲", file=sys.stderr)
 
         print("[3/4] AI 逐字对齐", file=sys.stderr)
+        print(f"      跳动粒度: {'整词同步' if a.bounce_by == 'word' else '逐字母'}",
+              file=sys.stderr)
         char_times = align_words_with_whisper(align_path, lyrics,
-                                              a.model, a.lang)
+                                              a.model, a.lang,
+                                              unit=a.bounce_by)
 
         if char_times:
             pos = 0
             for i, (t, txt) in enumerate(lyrics):
                 n = len(txt)
-                char_times_map[i] = char_times[pos:pos + n]
+                row = char_times[pos:pos + n]
+                if a.bounce_by == "word":
+                    row = collapse_to_words(txt, row)
+                char_times_map[i] = row
                 pos += n
             print(f"      对齐 {len(char_times)} 个字", file=sys.stderr)
         else:
