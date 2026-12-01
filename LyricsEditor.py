@@ -207,6 +207,32 @@ def _valid_hex_list(text):
     return out
 
 
+# 现有 curses 颜色对编号 → 基础 RGB（与 init_pair 一致）
+_PAIR_RGB = {
+    1: (255, 0, 0), 2: (255, 255, 0), 3: (0, 255, 255),
+    4: (255, 255, 255), 5: (0, 255, 0), 6: (255, 0, 255),
+    7: (0, 0, 255), 8: (255, 255, 0),
+}
+
+
+def _hex_rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _hex_to_pair(h):
+    """把 #rrggbb 映射到现有最接近的 curses 颜色对编号；近黑回退白色对。"""
+    rgb = _hex_rgb(h)
+    if sum(rgb) < 60:
+        return 4
+    best, bd = 4, 1e18
+    for p, c in _PAIR_RGB.items():
+        d = sum((a - b) ** 2 for a, b in zip(rgb, c))
+        if d < bd:
+            bd, best = d, p
+    return best
+
+
 # 旋转角度档位：0=不转，其余为 72° 五重对称倍数
 _TURN_STEPS = [0, 72, 144, 216, 288, 360]
 
@@ -469,12 +495,14 @@ def _font_page(stdscr, style, effects, layout):
         return changed
 
     def _md_plain_attr(line):
-        """把一行 Markdown 拆成纯文本与 curses 预览属性。"""
+        """把一行 Markdown 拆成纯文本与 curses 预览属性（含颜色对映射）。"""
         bold = "**" in line
         underline = "<u>" in line
         plain = line.replace("**", "").replace("~~", "")
         plain = plain.replace("<u>", "").replace("</u>", "").replace("*", "")
-        attr = curses.color_pair(4)
+        cols = _valid_hex_list(line)
+        pair = _hex_to_pair(cols[-1]) if cols else 4
+        attr = curses.color_pair(pair)
         if bold:
             attr |= curses.A_BOLD
         if underline:
