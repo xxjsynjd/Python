@@ -87,6 +87,19 @@ def _norm_strokes(raw):
     return [_norm_stroke(x) for x in (raw or [])]
 
 
+def _default_style():
+    return {"bold": False, "italic": False, "underline": False}
+
+
+def _norm_style(raw):
+    d = _default_style()
+    if isinstance(raw, dict):
+        for k in d:
+            if k in raw:
+                d[k] = bool(raw[k])
+    return d
+
+
 def _valid_hex(s):
     """校验 #RRGGBB / RRGGBB，返回小写 #rrggbb；非法返回 None。"""
     if not s:
@@ -484,7 +497,7 @@ def _strokes_page(stdscr, strokes):
 
 
 def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
-               strokes, audio_path, lyrics, model="base", lang="zh", fps=30.0):
+               strokes, style, audio_path, lyrics, model="base", lang="zh", fps=30.0):
     curses.curs_set(1)
     stdscr.keypad(True)
     curses.mouseinterval(0)
@@ -564,6 +577,7 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             "ease_out": bool(ease_out),
             "star": dict(star),
             "strokes": [dict(s) for s in strokes],
+            "text_style": dict(style),
             "lines": [{"text": ln["text"], "words": ln["words"]}
                       for ln in lines],
         }
@@ -748,6 +762,24 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             dirty = True
             msg = "描边/发光已调整"
 
+    def act_toggle_bold():
+        nonlocal dirty, msg
+        style["bold"] = not style["bold"]
+        dirty = True
+        msg = f"粗体: {'开' if style['bold'] else '关'}"
+
+    def act_toggle_italic():
+        nonlocal dirty, msg
+        style["italic"] = not style["italic"]
+        dirty = True
+        msg = f"斜体: {'开' if style['italic'] else '关'}"
+
+    def act_toggle_underline():
+        nonlocal dirty, msg
+        style["underline"] = not style["underline"]
+        dirty = True
+        msg = f"下划线: {'开' if style['underline'] else '关'}"
+
     def act_save():
         save()
         nonlocal msg
@@ -917,6 +949,9 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             ("fi-", "淡入-(5)", act_fadein_down),
             ("fo+", "淡出+(8)", act_fadeout_up),
             ("fo-", "淡出-(7)", act_fadeout_down),
+            ("bold", f"B{'●' if style['bold'] else '○'}(b)", act_toggle_bold),
+            ("italic", f"I{'●' if style['italic'] else '○'}(g)", act_toggle_italic),
+            ("underline", f"U{'●' if style['underline'] else '○'}(u)", act_toggle_underline),
             ("strokes", f"描边({len(strokes)}层)(f)", act_open_strokes),
             ("save", "保存(s)", act_save),
             ("quit", "退出(q)", act_quit),
@@ -1012,6 +1047,12 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             act_ai()
         elif ch in (ord("f"), ord("F")):
             act_open_strokes()
+        elif ch in (ord("b"), ord("B")):
+            act_toggle_bold()
+        elif ch in (ord("g"), ord("G")):
+            act_toggle_italic()
+        elif ch in (ord("u"), ord("U")):
+            act_toggle_underline()
         elif ch in (ord("m"), ord("M")):
             act_anim()
         elif ch in (ord("e"), ord("E")):
@@ -1066,10 +1107,11 @@ def run_editor(audio_path, lyrics, marks_path, marks=None,
                 star[k] = st[k]
         star["color"] = _hex(parse_color(star["color"]))
     strokes = _norm_strokes(marks.get("strokes") if marks else None)
+    style = _norm_style(marks.get("text_style") if marks else None)
     player = Player(audio_path, total_sec)
     print(f"  编辑器: {len(lines)} 行, 打点表 {marks_path}", file=sys.stderr)
     curses.wrapper(_main_loop, lines, player, marks_path, anim, ease_out, star,
-                   strokes, audio_path, lyrics, model=model, lang=lang, fps=fps)
+                   strokes, style, audio_path, lyrics, model=model, lang=lang, fps=fps)
 
 
 def _cli():

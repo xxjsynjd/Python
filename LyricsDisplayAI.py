@@ -624,6 +624,16 @@ def _mask_erode(mask, w):
     return out
 
 
+def parse_style(raw):
+    """解析文字样式 {bold, italic, underline}；缺省全关，非法值回退 False。"""
+    d = {"bold": False, "italic": False, "underline": False}
+    if isinstance(raw, dict):
+        for k in d:
+            if k in raw:
+                d[k] = bool(raw[k])
+    return d
+
+
 def parse_strokes(raw):
     """解析描边/发光层列表；每层 {type, color, width, position}。非法项回退默认。
 
@@ -766,12 +776,13 @@ def draw_current_h(canvas, cx, y_center, text, font,
                    star_flight_ratio=0.30,
                    star_color=STAR_DEFAULT_COLOR,
                    star_fade_in=1.5, star_fade_out=3.0,
-                   strokes=None, total_sec=0.0):
+                   strokes=None, style=None, total_sec=0.0):
     """横排当前句；anim=bounce 逐字/整词弹跳，anim=star 酷狗式星星弹跳+字形下压。"""
     n = len(text)
     if n == 0:
         return
     strokes = parse_strokes(strokes)
+    style = parse_style(style)
     stroke_pad = int(max((s["width"] for s in strokes), default=0)) + 2
     widths = [_char_w(font, ch) for ch in text]
 
@@ -893,6 +904,25 @@ def draw_current_h(canvas, cx, y_center, text, font,
             lay[..., 3] = (edge.astype(np.float64) * alpha / 255).astype(np.uint8)
             cimg.alpha_composite(Image.fromarray(lay, "RGBA"))
         cd.text((ox, oy), ch, font=font, fill=col)
+
+        # ---- 文字样式：粗体 / 下划线 / 斜体 ----
+        if style["bold"]:
+            bm = _mask_dilate(gm_arr, 1)
+            blay = np.zeros((cimg.size[1], cimg.size[0], 4), dtype=np.uint8)
+            blay[..., 0], blay[..., 1], blay[..., 2] = col[0], col[1], col[2]
+            blay[..., 3] = bm
+            cimg.alpha_composite(Image.fromarray(blay, "RGBA"))
+        if style["underline"]:
+            u_th = max(1, font.size // 18)
+            uy = oy + bbox[3] + max(2, font.size // 12)
+            cd.line([(ox + bbox[0], uy), (ox + bbox[2], uy)],
+                    fill=col, width=u_th)
+        if style["italic"]:
+            w0, h0 = cimg.size
+            shear = 0.22
+            cimg = cimg.transform((w0, h0), Image.AFFINE,
+                                  (1, shear, 0, 0, 1, 0),
+                                  resample=Image.BILINEAR)
 
         if abs(sx - 1.0) > 1e-3 or abs(sy - 1.0) > 1e-3:
             cimg = cimg.resize((max(1, int(cw_i * sx)),
@@ -1043,7 +1073,7 @@ def draw_lyrics(canvas, cx, cy, lyrics, char_times_map, cur_sec,
                 star_flight_ratio=0.30, star_r=11,
                 star_color=STAR_DEFAULT_COLOR,
                 star_fade_in=1.5, star_fade_out=3.0,
-                strokes=None, total_sec=0.0):
+                strokes=None, style=None, total_sec=0.0):
     if not lyrics:
         return
     times = [t for t, _ in lyrics]
@@ -1132,7 +1162,7 @@ def draw_lyrics(canvas, cx, cy, lyrics, char_times_map, cur_sec,
                                star_r=star_r, star_color=star_color,
                                star_fade_in=star_fade_in,
                                star_fade_out=star_fade_out,
-                               strokes=strokes, total_sec=total_sec)
+                               strokes=strokes, style=style, total_sec=total_sec)
             else:
                 col = COL_PAST if i < idx else COL_FUTURE
                 draw_line_h(canvas, x, y, text, font_other,
@@ -1150,7 +1180,7 @@ def draw_lyrics(canvas, cx, cy, lyrics, char_times_map, cur_sec,
                                star_r=star_r, star_color=star_color,
                                star_fade_in=star_fade_in,
                                star_fade_out=star_fade_out,
-                               strokes=strokes, total_sec=total_sec)
+                               strokes=strokes, style=style, total_sec=total_sec)
             else:
                 col = COL_PAST if i < idx else COL_FUTURE
                 draw_line_h(canvas, x, y, text, font_other,
@@ -1255,6 +1285,7 @@ def render(lyrics, char_times_map, total_sec, cfg, out_path):
                             star_fade_in=cfg.get("star_fade_in", 1.5),
                             star_fade_out=cfg.get("star_fade_out", 3.0),
                             strokes=cfg.get("strokes"),
+                            style=cfg.get("text_style"),
                             total_sec=total_sec)
             proc.stdin.write(canvas.convert("RGB").tobytes("raw", "RGB"))
             if i % report == 0:
@@ -1450,6 +1481,7 @@ def main():
         star_color=parse_color(a.star_color) if a.star_color else STAR_DEFAULT_COLOR,
         star_fade_in=a.star_fade_in, star_fade_out=a.star_fade_out,
         strokes=[],
+        text_style=parse_style(None),
         fatal_error=no_lyrics,
     )
 
@@ -1468,6 +1500,8 @@ def main():
             cfg["star_color"] = parse_color(st["color"])
         if "strokes" in marks:
             cfg["strokes"] = parse_strokes(marks["strokes"])
+        if "text_style" in marks:
+            cfg["text_style"] = parse_style(marks["text_style"])
 
     print(f"[4/4] 渲染 {int(total_sec * a.fps)} 帧 → {out_path}",
           file=sys.stderr)
