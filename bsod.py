@@ -22,8 +22,11 @@ BSOD_URL = "https://space.bilibili.com/3493107893012794"
 # 蓝屏底部联系热线
 BSOD_HOTLINE = "如有任何疑问，请致电：13656275846"
 
-# ANSI 样式（蓝底白字，模拟 Win10/11 蓝屏）
-_ANSI_BLUE = "\033[44;97m"
+# 蓝屏底色（青蓝 cyan-blue，真彩色 RGB，白字）
+_BG_RGB = (0, 125, 156)
+
+# ANSI 样式（青蓝底白字，模拟 Win10/11 蓝屏）
+_ANSI_BLUE = (f"\033[48;2;{_BG_RGB[0]};{_BG_RGB[1]};{_BG_RGB[2]};97m")
 _ANSI_RESET = "\033[0m"
 
 # 常见异常 → 蓝屏停止代码（大写下划线风格）
@@ -91,44 +94,52 @@ def render(stop_code, detail="", url=BSOD_URL, stream=None):
     """
     stream = stream or sys.stderr
     try:
-        width = shutil.get_terminal_size((78, 24)).columns
+        size = shutil.get_terminal_size((78, 24))
+        cols, rows = size.columns, size.lines
     except Exception:
-        width = 78
-    width = max(40, min(width, 100))
+        cols, rows = 78, 24
+    width = max(40, min(cols, 100))
 
     use_color = bool(getattr(stream, "isatty", lambda: False)())
     qr = _qr_lines(url)
 
-    out = []
-    if use_color:
-        out.append(_ANSI_BLUE)
-    out.append("")
-    out.append("  :(")
-    out.append("")
-    out.append("  你的设备遇到问题，需要立即重新启动程序。")
-    out.append("  我们只收集某些错误信息，然后立即为您重新启动。")
-    out.append("")
+    content = []
+    content.append("")
+    content.append("  :(")
+    content.append("")
+    content.append("  你的设备遇到问题，需要立即重新启动程序。")
+    content.append("  我们只收集某些错误信息，然后立即为您重新启动。")
+    content.append("")
 
     if qr:
         for row in qr:
-            out.append(_center(row, width))
+            content.append(_center(row, width))
     else:
-        out.append(_center(url, width))
-    out.append("")
-    out.append(f"  STOP_CODE: {stop_code}")
+        content.append(_center(url, width))
+    content.append("")
+    content.append(f"  STOP_CODE: {stop_code}")
     if detail:
         # 简述截断到一行，避免 traceback 刷屏
         detail = str(detail).strip().splitlines()[0]
-        out.append(f"  详细信息: {detail[:width - 14]}")
-    out.append("")
-    out.append(f"  {BSOD_HOTLINE}")
-    if use_color:
-        out.append(_ANSI_RESET)
+        content.append(f"  详细信息: {detail[:width - 14]}")
+    content.append("")
+    content.append(f"  {BSOD_HOTLINE}")
+
+    # 整屏铺满青蓝背景：每行背景色 + 空格补齐到行宽，避免露出终端默认底色
+    def _fill(line):
+        if not use_color:
+            return line
+        pad = max(0, width - _disp_width(line))
+        return _ANSI_BLUE + line + " " * pad + _ANSI_RESET
+
+    lines = [_fill(l) for l in content]
+    while len(lines) < rows:
+        lines.append(_fill(""))
 
     # 清屏后输出
     if use_color:
         stream.write("\033[2J\033[H")
-    stream.write("\n".join(out) + "\n")
+    stream.write("\n".join(lines) + "\n")
     stream.flush()
 
 
