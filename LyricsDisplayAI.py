@@ -634,6 +634,27 @@ def parse_style(raw):
     return d
 
 
+LAYOUT_ALIGNS = ["left", "center", "right"]
+LAYOUT_ARRANGES = ["h", "v", "h-stagger", "v-stagger"]
+
+
+def parse_layout(raw, defaults):
+    """解析排版设置 {align, arrange, line_gap}；非法项回退 defaults。"""
+    d = dict(defaults)
+    if not isinstance(raw, dict):
+        return d
+    if raw.get("align") in LAYOUT_ALIGNS:
+        d["align"] = raw["align"]
+    if raw.get("arrange") in LAYOUT_ARRANGES:
+        d["arrange"] = raw["arrange"]
+    try:
+        g = float(raw["line_gap"])
+        d["line_gap"] = max(0.8, min(3.0, g))
+    except (TypeError, ValueError, KeyError):
+        pass
+    return d
+
+
 def parse_strokes(raw):
     """解析描边/发光层列表；每层 {type, color, width, position}。非法项回退默认。
 
@@ -1502,6 +1523,12 @@ def main():
             cfg["strokes"] = parse_strokes(marks["strokes"])
         if "text_style" in marks:
             cfg["text_style"] = parse_style(marks["text_style"])
+        if "layout" in marks:
+            ld = parse_layout(marks["layout"],
+                              {"align": cfg["align"], "arrange": cfg["arrange"],
+                               "line_gap": cfg["line_gap"]})
+            cfg["align"], cfg["arrange"], cfg["line_gap"] = (
+                ld["align"], ld["arrange"], ld["line_gap"])
 
     print(f"[4/4] 渲染 {int(total_sec * a.fps)} 帧 → {out_path}",
           file=sys.stderr)

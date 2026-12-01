@@ -34,7 +34,8 @@ from LyricsDisplayAI import (split_words, save_marks, load_marks,
                              marks_path_for, load_lyrics,
                              STAR_COLOR_PRESETS, STAR_DEFAULT_COLOR,
                              parse_color, align_words_with_whisper,
-                             collapse_to_words)
+                             collapse_to_words, LAYOUT_ALIGNS,
+                             LAYOUT_ARRANGES)
 
 
 def _hex(rgb):
@@ -97,6 +98,26 @@ def _norm_style(raw):
         for k in d:
             if k in raw:
                 d[k] = bool(raw[k])
+    return d
+
+
+def _default_layout():
+    return {"align": "center", "arrange": "h", "line_gap": 1.7}
+
+
+def _norm_layout(raw):
+    d = _default_layout()
+    if not isinstance(raw, dict):
+        return d
+    if raw.get("align") in LAYOUT_ALIGNS:
+        d["align"] = raw["align"]
+    if raw.get("arrange") in LAYOUT_ARRANGES:
+        d["arrange"] = raw["arrange"]
+    try:
+        g = float(raw["line_gap"])
+        d["line_gap"] = max(0.8, min(3.0, g))
+    except (TypeError, ValueError):
+        pass
     return d
 
 
@@ -250,6 +271,92 @@ def _draw_box(stdscr, top, bottom, left, right):
     stdscr.addch(bottom, right, curses.ACS_LRCORNER)
 
 
+def _layout_page(stdscr, layout):
+    """歌词线框区对应的排版设置子页面；就地修改 layout，返回是否改动。"""
+    curses.curs_set(1)
+    sel = 0
+    msg = ""
+    rows = ["align", "arrange", "gap"]
+    align_lbl = {"left": "左", "center": "中", "right": "右"}
+    arrange_lbl = {"h": "横排", "v": "竖排",
+                   "h-stagger": "横交错", "v-stagger": "竖交错"}
+    hits = []
+
+    def cycle(key, choices):
+        idx = choices.index(layout[key]) if layout[key] in choices else 0
+        layout[key] = choices[(idx + 1) % len(choices)]
+
+    def adj_gap(d):
+        layout["line_gap"] = round(max(0.8, min(3.0, layout["line_gap"] + d)), 2)
+
+    def activate(row):
+        if row == 0:
+            cycle("align", LAYOUT_ALIGNS)
+        elif row == 1:
+            cycle("arrange", LAYOUT_ARRANGES)
+        else:
+            adj_gap(0.1)
+
+    while True:
+        stdscr.erase()
+        h, w = stdscr.getmaxyx()
+        hits.clear()
+        stdscr.addstr(0, 0, "文本排版设置（歌词线框区）  Esc 返回", curses.A_BOLD)
+
+        labels = [
+            f"对齐: {align_lbl[layout['align']]}",
+            f"排列: {arrange_lbl[layout['arrange']]}",
+            f"行距: {layout['line_gap']:.2f}",
+        ]
+        for i, txt in enumerate(labels):
+            y = 2 + i
+            attr = curses.A_BOLD if i == sel else curses.color_pair(3)
+            stdscr.addstr(y, 2, txt, attr)
+            hits.append((rows[i], y, 2, 2 + _text_w(txt)))
+
+        tip = ("↑↓ 选择  回车/点击 切换或行距+0.1  "
+               "←→ 行距增减  Esc 返回")
+        if msg:
+            tip = msg
+        stdscr.addstr(h - 2, 2, tip[:w - 3], curses.color_pair(3))
+        stdscr.refresh()
+
+        ch = stdscr.getch()
+        msg = ""
+
+        if ch == curses.KEY_MOUSE:
+            try:
+                _id, mx, my, _bz, _bs = curses.getmouse()
+            except curses.error:
+                continue
+            hit = None
+            for zone, ry, x0, x1 in hits:
+                if ry == my and x0 <= mx < x1:
+                    hit = (zone, ry)
+                    break
+            if hit is None:
+                continue
+            zone, ry = hit
+            sel = ry - 2
+            activate(sel)
+            continue
+
+        if ch == 27:
+            return True
+        if ch == curses.KEY_UP:
+            sel = (sel - 1) % len(rows)
+        elif ch == curses.KEY_DOWN:
+            sel = (sel + 1) % len(rows)
+        elif ch in (10, 13):
+            activate(sel)
+        elif ch == curses.KEY_RIGHT:
+            adj_gap(0.1)
+        elif ch == curses.KEY_LEFT:
+            adj_gap(-0.1)
+        elif ch == curses.KEY_RESIZE:
+            continue
+
+
 def _strokes_page(stdscr, strokes):
     """描边/发光多层子页面；就地修改 strokes，返回是否有改动。"""
     curses.curs_set(1)
@@ -345,7 +452,13 @@ def _strokes_page(stdscr, strokes):
             tip = "↑↓ 选层  回车排序  t 类型  p 位置(]中[)  点击色块/数字编辑  - 删除  Esc 返回"
         if msg:
             tip = msg
-        stdscr.addstr(ty, 2, tip[:w - 3], curses.color_pair(3))
+        stdscr.addstr(ty, 2, tip[:w - 5], curses.color_pair(3))
+        # 右下角 ↘ 启动器（收起返回主界面）
+        try:
+            stdscr.addstr(ty, w - 3, "↘", curses.color_pair(6) | curses.A_BOLD)
+        except curses.error:
+            pass
+        hits.append(("back", ty, w - 3, w - 2))
         stdscr.refresh()
 
         ch = stdscr.getch()
@@ -364,6 +477,8 @@ def _strokes_page(stdscr, strokes):
             if hit is None:
                 continue
             zone, ry, x0, x1 = hit
+            if zone == "back":
+                return True
             row = ry - (hy + 1)
             if zone == "count":
                 mode = "count"
@@ -497,7 +612,7 @@ def _strokes_page(stdscr, strokes):
 
 
 def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
-               strokes, style, audio_path, lyrics, model="base", lang="zh", fps=30.0):
+               strokes, style, layout, audio_path, lyrics, model="base", lang="zh", fps=30.0):
     curses.curs_set(1)
     stdscr.keypad(True)
     curses.mouseinterval(0)
@@ -578,6 +693,7 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             "star": dict(star),
             "strokes": [dict(s) for s in strokes],
             "text_style": dict(style),
+            "layout": dict(layout),
             "lines": [{"text": ln["text"], "words": ln["words"]}
                       for ln in lines],
         }
@@ -762,6 +878,13 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             dirty = True
             msg = "描边/发光已调整"
 
+    def act_open_layout():
+        nonlocal dirty, msg
+        changed = _layout_page(stdscr, layout)
+        if changed:
+            dirty = True
+            msg = "排版已调整"
+
     def act_toggle_bold():
         nonlocal dirty, msg
         style["bold"] = not style["bold"]
@@ -801,6 +924,7 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
     stdscr.timeout(80)
     msg = ""
     button_hits = []  # [(id, y, x0, x1, action)]，每轮重绘后刷新
+    launcher_hits = []  # [(id, y, x0, x1, action)] 面板右下角 ↘ 启动器
 
     while True:
         stdscr.erase()
@@ -825,6 +949,13 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
         visible = max(2, avail // 2)
         box_top, box_bottom = 3, 3 + visible
         _draw_box(stdscr, box_top, box_bottom, 1, w - 2)
+        # 线框区右下角 ↘ 对话框启动器 → 排版设置页
+        lx, ly = w - 3, box_bottom - 1
+        try:
+            stdscr.addstr(ly, lx, "↘", curses.color_pair(6) | curses.A_BOLD)
+        except curses.error:
+            pass
+        launcher_hits.append(("layout", ly, lx, lx + 1, act_open_layout))
         # 当前行居中滚动
         first = max(0, min(cur_line - visible // 2,
                            max(0, n_lines - visible)))
@@ -906,6 +1037,7 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
 
         # ---- 底部按钮条 ----
         button_hits.clear()
+        launcher_hits.clear()
 
         def _draw_bar(y, defs):
             x = 1
@@ -987,22 +1119,28 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
                 else:
                     act()
                 continue
-            if box_top < my < box_bottom:
-                slot = my - box_top - 1
-                i = first + slot
-                if 0 <= i < n_lines:
-                    cur_line = i
-                    words = lines[i]["words"]
-                    spans = _word_col_spans(lines[i]["text"], words, 3, w - 4)
-                    hitw = None
-                    for wi, (cs, ce) in enumerate(spans):
-                        if cs <= mx < ce:
-                            hitw = wi
-                            break
-                    if hitw is not None:
-                        cur_word = hitw
-                    else:
-                        clamp_word()
+            # 面板右下角 ↘ 启动器
+            for lid, ly, x0, x1, act in launcher_hits:
+                if ly == my and x0 <= mx < x1:
+                    act()
+                    break
+            else:
+                if box_top < my < box_bottom:
+                    slot = my - box_top - 1
+                    i = first + slot
+                    if 0 <= i < n_lines:
+                        cur_line = i
+                        words = lines[i]["words"]
+                        spans = _word_col_spans(lines[i]["text"], words, 3, w - 4)
+                        hitw = None
+                        for wi, (cs, ce) in enumerate(spans):
+                            if cs <= mx < ce:
+                                hitw = wi
+                                break
+                        if hitw is not None:
+                            cur_word = hitw
+                        else:
+                            clamp_word()
             continue
 
         if ch in (ord(" "),):
@@ -1108,10 +1246,12 @@ def run_editor(audio_path, lyrics, marks_path, marks=None,
         star["color"] = _hex(parse_color(star["color"]))
     strokes = _norm_strokes(marks.get("strokes") if marks else None)
     style = _norm_style(marks.get("text_style") if marks else None)
+    layout = _norm_layout(marks.get("layout") if marks else None)
     player = Player(audio_path, total_sec)
     print(f"  编辑器: {len(lines)} 行, 打点表 {marks_path}", file=sys.stderr)
     curses.wrapper(_main_loop, lines, player, marks_path, anim, ease_out, star,
-                   strokes, style, audio_path, lyrics, model=model, lang=lang, fps=fps)
+                   strokes, style, layout, audio_path, lyrics,
+                   model=model, lang=lang, fps=fps)
 
 
 def _cli():
