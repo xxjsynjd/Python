@@ -24,6 +24,19 @@ import sys
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+# av 19 裁剪版不认 metadata_errors：包装 av.open 剥掉该参数，兼容 faster-whisper 解码
+try:
+    import av as _av
+    _orig_av_open = _av.open
+
+    def _av_open_compat(*a, **k):
+        k.pop("metadata_errors", None)
+        return _orig_av_open(*a, **k)
+
+    _av.open = _av_open_compat
+except ImportError:
+    pass
+
 FFMPEG = shutil.which("ffmpeg")
 FFPROBE = shutil.which("ffprobe")
 
@@ -1259,7 +1272,7 @@ def main():
         LyricsEditor.run_editor(a.input, lyrics, marks_path,
                                 marks=marks, anim=a.anim,
                                 ease_out=a.star_ease_out, lang=a.lang,
-                                total_sec=total_sec)
+                                total_sec=total_sec, model=a.model)
         return
 
     char_times_map = {}

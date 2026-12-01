@@ -6,7 +6,11 @@ LyricsEditor.py —— 终端歌词/节拍编辑器（curses，鼠标 + 键盘�
 - 线框图显示歌词，鼠标点击选词 / 选行
 - 空格：按当前播放进度给当前词打点（保留原有打点，不清空）
 - 时间轴上排竖线 ``|`` 表示已打点；下排朝上三角 ``▲`` 表示当前播放进度
-- ``m`` 切换跳动动画 bounce / star；``e`` 切换星星缓动出点
+- 底部按钮条可鼠标点击，也保留对应快捷键：
+  - ``i`` AI 自动分析：调用 Whisper 对齐，只在时间轴上生成词级打点，不渲染视频
+  - ``m`` 动画 bounce/star；``e`` 星星缓动出点
+  - ``c`` 颜色 ``t`` 旋转 ``=/-`` 大小 ``1/2`` 下压 ``3/4`` 过渡
+    ``5/6`` 淡入 ``7/8`` 淡出
 - ``s`` 保存打点表并退出；``q`` 放弃退出
 
 由 ``LyricsDisplayAI.py -m`` 调用，也可独立运行：
@@ -23,7 +27,8 @@ import time
 from LyricsDisplayAI import (split_words, save_marks, load_marks,
                              marks_path_for, load_lyrics,
                              STAR_COLOR_PRESETS, STAR_DEFAULT_COLOR,
-                             parse_color)
+                             parse_color, align_words_with_whisper,
+                             collapse_to_words)
 
 
 def _hex(rgb):
@@ -170,7 +175,8 @@ def _draw_box(stdscr, top, bottom, left, right):
     stdscr.addch(bottom, right, curses.ACS_LRCORNER)
 
 
-def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star):
+def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
+               audio_path, lyrics, model="base", lang="zh"):
     curses.curs_set(1)
     stdscr.keypad(True)
     curses.mouseinterval(0)
@@ -229,8 +235,148 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star):
                 return name
         return star.get("color", "--")
 
+    # ---------- 动作闭包（按钮与快捷键共用） ----------
+    def act_play_pause():
+        if player.playing:
+            player.pause()
+        else:
+            player.play()
+
+    def act_stop():
+        player.stop()
+
+    def act_anim():
+        nonlocal anim
+        anim = "star" if anim == "bounce" else "bounce"
+        nonlocal dirty
+        dirty = True
+
+    def act_ease():
+        nonlocal ease_out, dirty
+        ease_out = not ease_out
+        dirty = True
+
+    def act_color():
+        nonlocal dirty, msg
+        cur = (star.get("color") or "").lower()
+        idx = next((i for i, (_, rgb) in enumerate(STAR_COLOR_PRESETS)
+                    if _hex(rgb).lower() == cur), -1)
+        nxt = STAR_COLOR_PRESETS[(idx + 1) % len(STAR_COLOR_PRESETS)]
+        star["color"] = _hex(nxt[1])
+        dirty = True
+        msg = f"星星颜色: {nxt[0]}"
+
+    def act_turn():
+        nonlocal dirty, msg
+        idx = next((i for i, v in enumerate(_TURN_STEPS)
+                    if abs(v - star["turn"]) < 1e-6), -1)
+        star["turn"] = _TURN_STEPS[(idx + 1) % len(_TURN_STEPS)]
+        dirty = True
+        msg = f"每词旋转: {star['turn']:.0f}°"
+
+    def act_r_up():
+        nonlocal dirty
+        star["r"] = min(20, star["r"] + 1); dirty = True
+
+    def act_r_down():
+        nonlocal dirty
+        star["r"] = max(6, star["r"] - 1); dirty = True
+
+    def act_squash_up():
+        nonlocal dirty
+        star["squash"] = min(1.0, round(star["squash"] + 0.05, 2)); dirty = True
+
+    def act_squash_down():
+        nonlocal dirty
+        star["squash"] = max(0.30, round(star["squash"] - 0.05, 2)); dirty = True
+
+    def act_ratio_up():
+        nonlocal dirty
+        star["flight_ratio"] = min(1.0, round(star["flight_ratio"] + 0.05, 2)); dirty = True
+
+    def act_ratio_down():
+        nonlocal dirty
+        star["flight_ratio"] = max(0.10, round(star["flight_ratio"] - 0.05, 2)); dirty = True
+
+    def act_fadein_up():
+        nonlocal dirty
+        star["fade_in"] = min(5.0, round(star["fade_in"] + 0.25, 2)); dirty = True
+
+    def act_fadein_down():
+        nonlocal dirty
+        star["fade_in"] = max(0.0, round(star["fade_in"] - 0.25, 2)); dirty = True
+
+    def act_fadeout_up():
+        nonlocal dirty
+        star["fade_out"] = min(6.0, round(star["fade_out"] + 0.5, 2)); dirty = True
+
+    def act_fadeout_down():
+        nonlocal dirty
+        star["fade_out"] = max(0.0, round(star["fade_out"] - 0.5, 2)); dirty = True
+
+    def act_ai():
+        """AI 自动分析：只在时间轴上生成词级打点，不渲染视频。"""
+        nonlocal dirty, msg
+        player.pause()
+        msg = "AI 对齐中，请稍候…"
+        stdscr.refresh()
+        try:
+            char_times = align_words_with_whisper(audio_path, lyrics, model,
+                                                 lang, unit="word")
+        except Exception as e:
+            print(f"  AI 对齐失败: {e}", file=sys.stderr)
+            char_times = None
+            msg = "AI 对齐失败，已按行时长均分兜底"
+        n_marked = 0
+        if char_times:
+            pos = 0
+            for i, (t, txt) in enumerate(lyrics):
+                n = len(txt)
+                row = char_times[pos:pos + n]
+                pos += n
+                if len(row) == n:
+                    row = collapse_to_words(txt, row)
+                words = split_words(txt)
+                wlist = lines[i]["words"]
+                for wi, (w, a, b) in enumerate(words):
+                    if wi < len(wlist) and a < len(row):
+                        wlist[wi]["t"] = row[a][1]
+                        n_marked += 1
+        else:
+            # 无 AI 时间戳：按 LRC 行时长在词间均分兜底
+            for i, (t, txt) in enumerate(lyrics):
+                t_end = lyrics[i + 1][0] if i + 1 < len(lyrics) else t + 4.0
+                words = split_words(txt)
+                wlist = lines[i]["words"]
+                n_w = max(len(words), 1)
+                for wi in range(len(words)):
+                    if wi < len(wlist):
+                        wlist[wi]["t"] = t + (t_end - t) * wi / n_w
+                        n_marked += 1
+        dirty = True
+        msg = f"AI 分析完成，已打点 {n_marked} 个词"
+
+    def act_save():
+        save()
+        nonlocal msg
+        msg = f"已保存打点表 → {marks_path}"
+        stdscr.refresh()
+        time.sleep(0.6)
+
+    def act_quit():
+        nonlocal dirty, msg
+        if dirty:
+            msg = "有未保存改动，再点退出或按 q 确认放弃"
+            stdscr.refresh()
+            time.sleep(0.6)
+            ch2 = stdscr.getch()
+            if ch2 not in (ord("q"), ord("Q")):
+                return False
+        return True
+
     stdscr.timeout(80)
     msg = ""
+    button_hits = []  # [(id, y, x0, x1, action)]，每轮重绘后刷新
 
     while True:
         stdscr.erase()
@@ -251,7 +397,7 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star):
             stdscr.addstr(1, 0, star_txt[:w - 1], curses.color_pair(3))
 
         # ---- 歌词线框区 ----
-        box_top, box_bottom = 3, h - 6
+        box_top, box_bottom = 3, h - 8
         _draw_box(stdscr, box_top, box_bottom, 1, w - 2)
         visible = box_bottom - box_top - 1
         # 当前行居中滚动
@@ -310,11 +456,48 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star):
         except curses.error:
             pass
 
-        # ---- 底部提示 ----
-        help_txt = (" 空格 打点 ←/→ 选词 ↑/↓ 选行 a 播放/暂停 r 归零 "
-                    "m 动画 e 缓出 | c 颜色 t 旋转 -/+ 大小 1/2 下压 "
-                    "3/4 过渡 5/6 淡入 7/8 淡出 s 保存 q 退出")
-        stdscr.addstr(h - 2, 1, help_txt[:w - 2], curses.A_DIM)
+        # ---- 底部按钮条 ----
+        button_hits.clear()
+
+        def _draw_bar(y, defs):
+            x = 1
+            for bid, label, act in defs:
+                txt = f"[{label}]"
+                ww = _text_w(txt)
+                if x + ww > w - 1:
+                    break
+                try:
+                    stdscr.addstr(y, x, txt, curses.A_BOLD)
+                except curses.error:
+                    pass
+                button_hits.append((bid, y, x, x + ww, act))
+                x += ww + 1
+
+        bar1 = [
+            ("play", f"{'暂停' if player.playing else '播放'}(a)", act_play_pause),
+            ("stop", "归零(r)", act_stop),
+            ("ai", "AI分析(i)", act_ai),
+            ("anim", f"动画:{mode_txt}(m)", act_anim),
+            ("ease", f"缓出:{ease_txt}(e)", act_ease),
+            ("color", f"颜色:{color_name()}(c)", act_color),
+            ("turn", f"旋转:{star['turn']:.0f}°(t)", act_turn),
+        ]
+        bar2 = [
+            ("r+", "大小+(=)", act_r_up),
+            ("r-", "大小-(-)", act_r_down),
+            ("sq+", "下压+(2)", act_squash_up),
+            ("sq-", "下压-(1)", act_squash_down),
+            ("fr+", "过渡+(4)", act_ratio_up),
+            ("fr-", "过渡-(3)", act_ratio_down),
+            ("fi+", "淡入+(6)", act_fadein_up),
+            ("fi-", "淡入-(5)", act_fadein_down),
+            ("fo+", "淡出+(8)", act_fadeout_up),
+            ("fo-", "淡出-(7)", act_fadeout_down),
+            ("save", "保存(s)", act_save),
+            ("quit", "退出(q)", act_quit),
+        ]
+        _draw_bar(h - 4, bar1)
+        _draw_bar(h - 3, bar2)
         if msg:
             stdscr.addstr(h - 1, 1, msg[:w - 2], curses.color_pair(3))
         stdscr.refresh()
@@ -327,6 +510,23 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star):
                 _id, mx, my, _bz, _bstate = curses.getmouse()
             except curses.error:
                 continue
+            # 先命中底部按钮
+            hit = None
+            for bid, by, x0, x1, act in button_hits:
+                if by == my and x0 <= mx < x1:
+                    hit = (bid, act)
+                    break
+            if hit is not None:
+                bid, act = hit
+                if bid == "save":
+                    act_save()
+                    break
+                if bid == "quit":
+                    if act_quit():
+                        break
+                else:
+                    act()
+                continue
             if box_top < my < box_bottom:
                 slot = my - box_top - 1
                 i = first + slot
@@ -334,13 +534,13 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star):
                     cur_line = i
                     words = lines[i]["words"]
                     spans = _word_col_spans(lines[i]["text"], words, 3, w - 4)
-                    hit = None
+                    hitw = None
                     for wi, (cs, ce) in enumerate(spans):
                         if cs <= mx < ce:
-                            hit = wi
+                            hitw = wi
                             break
-                    if hit is not None:
-                        cur_word = hit
+                    if hitw is not None:
+                        cur_word = hitw
                     else:
                         clamp_word()
             continue
@@ -366,68 +566,45 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star):
                 cur_line -= 1
                 clamp_word()
         elif ch in (ord("a"), ord("A")):
-            if player.playing:
-                player.pause()
-            else:
-                player.play()
+            act_play_pause()
         elif ch in (ord("r"), ord("R")):
-            player.stop()
+            act_stop()
+        elif ch in (ord("i"), ord("I")):
+            act_ai()
         elif ch in (ord("m"), ord("M")):
-            anim = "star" if anim == "bounce" else "bounce"
-            dirty = True
+            act_anim()
         elif ch in (ord("e"), ord("E")):
-            ease_out = not ease_out
-            dirty = True
+            act_ease()
         elif ch in (ord("c"), ord("C")):
-            # 颜色循环（预设）
-            cur = (star.get("color") or "").lower()
-            idx = next((i for i, (_, rgb) in enumerate(STAR_COLOR_PRESETS)
-                        if _hex(rgb).lower() == cur), -1)
-            nxt = STAR_COLOR_PRESETS[(idx + 1) % len(STAR_COLOR_PRESETS)]
-            star["color"] = _hex(nxt[1])
-            dirty = True
-            msg = f"星星颜色: {nxt[0]}"
+            act_color()
         elif ch in (ord("t"), ord("T")):
-            idx = next((i for i, v in enumerate(_TURN_STEPS)
-                        if abs(v - star["turn"]) < 1e-6), -1)
-            star["turn"] = _TURN_STEPS[(idx + 1) % len(_TURN_STEPS)]
-            dirty = True
-            msg = f"每词旋转: {star['turn']:.0f}°"
+            act_turn()
         elif ch in (ord("="), ord("+")):
-            star["r"] = min(20, star["r"] + 1); dirty = True
+            act_r_up()
         elif ch in (ord("-"), ord("_")):
-            star["r"] = max(6, star["r"] - 1); dirty = True
+            act_r_down()
         elif ch == ord("2"):
-            star["squash"] = min(1.0, round(star["squash"] + 0.05, 2)); dirty = True
+            act_squash_up()
         elif ch == ord("1"):
-            star["squash"] = max(0.30, round(star["squash"] - 0.05, 2)); dirty = True
+            act_squash_down()
         elif ch == ord("4"):
-            star["flight_ratio"] = min(1.0, round(star["flight_ratio"] + 0.05, 2)); dirty = True
+            act_ratio_up()
         elif ch == ord("3"):
-            star["flight_ratio"] = max(0.10, round(star["flight_ratio"] - 0.05, 2)); dirty = True
+            act_ratio_down()
         elif ch == ord("6"):
-            star["fade_in"] = min(5.0, round(star["fade_in"] + 0.25, 2)); dirty = True
+            act_fadein_up()
         elif ch == ord("5"):
-            star["fade_in"] = max(0.0, round(star["fade_in"] - 0.25, 2)); dirty = True
+            act_fadein_down()
         elif ch == ord("8"):
-            star["fade_out"] = min(6.0, round(star["fade_out"] + 0.5, 2)); dirty = True
+            act_fadeout_up()
         elif ch == ord("7"):
-            star["fade_out"] = max(0.0, round(star["fade_out"] - 0.5, 2)); dirty = True
+            act_fadeout_down()
         elif ch in (ord("s"), ord("S")):
-            save()
-            msg = f"已保存打点表 → {marks_path}"
-            stdscr.refresh()
-            time.sleep(0.6)
+            act_save()
             break
         elif ch in (ord("q"), ord("Q")):
-            if dirty:
-                msg = "有未保存改动，再按 q 确认放弃"
-                stdscr.refresh()
-                time.sleep(0.6)
-                ch2 = stdscr.getch()
-                if ch2 not in (ord("q"), ord("Q")):
-                    continue
-            break
+            if act_quit():
+                break
         elif ch == curses.KEY_RESIZE:
             continue
 
@@ -435,7 +612,8 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star):
 
 
 def run_editor(audio_path, lyrics, marks_path, marks=None,
-               anim="bounce", ease_out=False, lang="zh", total_sec=0.0):
+               anim="bounce", ease_out=False, lang="zh", total_sec=0.0,
+               model="base"):
     lines = _build_lines(lyrics, marks)
     star = _default_star()
     if marks:
@@ -448,7 +626,8 @@ def run_editor(audio_path, lyrics, marks_path, marks=None,
         star["color"] = _hex(parse_color(star["color"]))
     player = Player(audio_path, total_sec)
     print(f"  编辑器: {len(lines)} 行, 打点表 {marks_path}", file=sys.stderr)
-    curses.wrapper(_main_loop, lines, player, marks_path, anim, ease_out, star)
+    curses.wrapper(_main_loop, lines, player, marks_path, anim, ease_out, star,
+                   audio_path, lyrics, model=model, lang=lang)
 
 
 def _cli():
@@ -459,6 +638,8 @@ def _cli():
     ap.add_argument("--anim", choices=["bounce", "star"], default="bounce")
     ap.add_argument("--star-ease-out", dest="star_ease_out",
                     action="store_true")
+    ap.add_argument("--model", default="base", help="Whisper 模型尺寸")
+    ap.add_argument("--lang", default="zh", help="语言代码")
     a = ap.parse_args()
 
     lyrics = load_lyrics(a.input, a.lrc)
@@ -478,7 +659,7 @@ def _cli():
 
     run_editor(a.input, lyrics, marks_path, marks=marks,
                anim=a.anim, ease_out=a.star_ease_out,
-               total_sec=total_sec)
+               lang=a.lang, total_sec=total_sec, model=a.model)
 
 
 if __name__ == "__main__":
