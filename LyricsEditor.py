@@ -1677,4 +1677,4 @@ def _cli():
 if __name__ == "__main__":
     import bsod
     bsod.install()
-    _cli()
+    bsod.guard(_cli)
