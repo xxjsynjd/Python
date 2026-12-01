@@ -7,6 +7,7 @@ LyricsEditor.py —— 终端歌词/节拍编辑器（curses，鼠标 + 键盘�
 - 空格：按当前播放进度给当前词打点（保留原有打点，不清空）
 - 时间轴上排竖线 ``|`` 表示已打点；下排朝上三角 ``▲`` 表示当前播放进度
 - 底部按钮条可鼠标点击，也保留对应快捷键：
+  - ``a`` / ``p`` 播放/暂停歌词预演
   - `,` 上一个点 `.` 下一个点（跳到最近已打点词并定位）
   - `[` 后退一帧 `]` 前进一帧（按 fps 刮擦 seek）
   - 空格 / `＋` 当前词打点；`d` / `－` 删除当前词打点
@@ -536,7 +537,7 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             ("frame_back", "◀◀退帧([)", act_frame_back),
             ("frame_fwd", "▶▶进帧(])", act_frame_fwd),
             ("next_point", "▶下点(.)", act_next_point),
-            ("play", f"{'暂停' if player.playing else '播放'}(a)", act_play_pause),
+            ("play", f"{'暂停' if player.playing else '播放'}(a/p)", act_play_pause),
             ("stop", "归零(r)", act_stop),
             ("add", "＋加点(空格)", act_add_point),
             ("del", "－删点(d)", act_del_point),
@@ -639,7 +640,7 @@ def _main_loop(stdscr, lines, player, marks_path, anim, ease_out, star,
             act_frame_fwd()
         elif ch in (ord("d"), ord("D")):
             act_del_point()
-        elif ch in (ord("a"), ord("A")):
+        elif ch in (ord("a"), ord("A"), ord("p"), ord("P")):
             act_play_pause()
         elif ch in (ord("r"), ord("R")):
             act_stop()
