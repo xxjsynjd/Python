@@ -132,6 +132,8 @@ Spectrum3DAudacious.py 歌.mp3 -o out.mp4 \
 ```
 
 渐变类型 `--gradient`：`angular` 角度扫掠(默认) / `linear` 线性 / `radial` 径向 / `reflected` 对称 / `diamond` 菱形；`--grid` 显示底盘网格线（默认关闭），格数跟随 `--bars`/`--rows`，线色跟随当前渐变类型/色相/翻转设置。  
+
+频率标度 `--linear`（2D/3D 频谱通用）：默认对数分带（geomspace，低频密、高频疏，贴合人耳听觉）；指定后线性等分带（linspace，各频段等距，单个频率更直观）。幅度电平始终为 dB。
 纵深透明度渐变蒙版（沿近→远方向，对标 PS 渐变编辑器上方不透明度色标），控制点成组重复：
 
 | 参数 | 全称 | 含义 |

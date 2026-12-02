@@ -47,8 +47,12 @@ def load_audio(path):
     return np.ascontiguousarray(data, dtype=np.float32), int(sr)
 
 
-def spectrum_bands(data, sr, fps, fft_size, bands, fmin, fmax):
-    """逐帧 FFT，按对数频率分带 → (n_frames, bands) dB 矩阵"""
+def spectrum_bands(data, sr, fps, fft_size, bands, fmin, fmax, linear=False):
+    """逐帧 FFT，按频率分带 → (n_frames, bands) dB 矩阵
+
+    linear=False 对数分带(geomspace，贴合人耳听觉，默认)；
+    linear=True  线性等分带(linspace，单个频率更直观)。幅度始终为 dB。
+    """
     mono = data.mean(axis=1) if data.shape[1] > 1 else data[:, 0]
     n = len(mono)
     hop = sr / fps
@@ -57,8 +61,12 @@ def spectrum_bands(data, sr, fps, fft_size, bands, fmin, fmax):
     win = np.hanning(fft_size).astype(np.float32)
 
     freqs = np.fft.rfftfreq(fft_size, 1.0 / sr)
-    # 对数分带边界
-    edges = np.geomspace(max(fmin, 20.0), min(fmax, sr / 2 - 1), bands + 1)
+    # 频率分带边界：对数(默认) / 线性
+    lo0, hi0 = max(fmin, 20.0), min(fmax, sr / 2 - 1)
+    if linear:
+        edges = np.linspace(lo0, hi0, bands + 1)
+    else:
+        edges = np.geomspace(lo0, hi0, bands + 1)
     band_idx = []
     for k in range(bands):
         lo, hi = edges[k], edges[k + 1]
@@ -180,6 +188,8 @@ def main():
     ap.add_argument("--fft-size", type=int, default=4096, help="FFT 窗大小（点数，自动取 2 的幂）")
     ap.add_argument("--fmin", type=float, default=30.0, help="分析最低频率（Hz）")
     ap.add_argument("--fmax", type=float, default=16000.0, help="分析最高频率（Hz）")
+    ap.add_argument("--linear", dest="linear", action="store_true",
+                    help="频率轴线性等分（默认对数分带，贴合人耳听觉；参考 Audition 频率标度）")
     ap.add_argument("--db-min", type=float, default=-80.0, help="频谱归一化下限电平（dB）")
     ap.add_argument("--db-max", type=float, default=0.0, help="频谱归一化上限电平（dB）")
     ap.add_argument("--release", type=float, default=0.4, help="峰值回落时间（秒）")
@@ -195,7 +205,7 @@ def main():
     print(f"      {sr} Hz, {data.shape[1]}ch, {len(data)/sr:.2f}s", file=sys.stderr)
 
     print(f"[2/4] FFT 分带 ({a.bands} bands)", file=sys.stderr)
-    spec = spectrum_bands(data, sr, a.fps, a.fft_size, a.bands, a.fmin, a.fmax)
+    spec = spectrum_bands(data, sr, a.fps, a.fft_size, a.bands, a.fmin, a.fmax, a.linear)
 
     print("[3/4] 弹道 + 归一化", file=sys.stderr)
     rel = a.release_db / a.release

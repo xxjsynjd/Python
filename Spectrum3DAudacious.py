@@ -104,7 +104,7 @@ def load_audio(path):
 
 
 def spectrum_bands(data, sr, fps, fft_size, bands,
-                   fmin=40.0, fmax=14000.0):
+                   fmin=40.0, fmax=14000.0, linear=False):
     mono = data.mean(axis=1) if data.shape[1] > 1 else data[:, 0]
     n = len(mono)
     hop = sr / float(fps)
@@ -112,8 +112,11 @@ def spectrum_bands(data, sr, fps, fft_size, bands,
     fft_size = 1 << int(round(math.log2(fft_size)))
     win = np.hanning(fft_size).astype(np.float32)
     freqs = np.fft.rfftfreq(fft_size, 1.0 / sr)
-    edges = np.geomspace(max(fmin, 15.0),
-                         min(fmax, sr / 2 - 1), bands + 1)
+    lo0, hi0 = max(fmin, 15.0), min(fmax, sr / 2 - 1)
+    if linear:
+        edges = np.linspace(lo0, hi0, bands + 1)
+    else:
+        edges = np.geomspace(lo0, hi0, bands + 1)
     band_idx = []
     for k in range(bands):
         lo, hi = edges[k], edges[k + 1]
@@ -967,6 +970,8 @@ def main():
     ap.add_argument("--fft-size", type=int, default=4096, help="FFT 窗大小（点数，自动取 2 的幂）")
     ap.add_argument("--fmin", type=float, default=40.0, help="分析最低频率（Hz）")
     ap.add_argument("--fmax", type=float, default=14000.0, help="分析最高频率（Hz）")
+    ap.add_argument("--linear", dest="linear", action="store_true",
+                    help="频率轴线性等分（默认对数分带，贴合人耳听觉；参考 Audition 频率标度）")
     ap.add_argument("--db-min", type=float, default=-85.0, help="频谱归一化下限电平（dB）")
     ap.add_argument("--db-max", type=float, default=-5.0, help="频谱归一化上限电平（dB）")
 
@@ -1073,7 +1078,7 @@ def main():
 
     print("[2/3] FFT 分带", file=sys.stderr)
     spec = spectrum_bands(data, sr, a.fps, a.fft_size, a.bars,
-                          a.fmin, a.fmax)
+                          a.fmin, a.fmax, a.linear)
 
     cfg = dict(
         input=a.input, fps=a.fps, width=a.width, height=a.height,
