@@ -35,9 +35,11 @@ ai = ["ctranslate2-termux>=4.8.2"]
 av = ["av"]
 demucs = ["demucs"]
 all = ["ctranslate2-termux>=4.8.2", "av", "demucs"]
+psd = ["psd-tools", "pillow"]
 
 [project.scripts]
 audio2video = "GenerateAll:main"
+psdfx = "PSDEffectsManager:main"
 
 [project.urls]
 Homepage = "https://github.com/<你的用户名>/python-audio-to-video"
@@ -50,6 +52,7 @@ py-modules = [
     "LyricsDisplayAI",
     "MultiTrackRender",
     "NoiseGateMeter",
+    "Oscilloscope",
     "PitchMeter1",
     "ProgressBar",
     "SpeakerMeter",

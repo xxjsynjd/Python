@@ -4,6 +4,7 @@ import shutil
 import hashlib
 import subprocess
 import numpy as np
+import bsod
 import tempfile
 from PIL import Image, ImageDraw, ImageFont
 
@@ -126,7 +127,7 @@ class MultiTrackRenderer:
 
         self.input_files = valid_files
         if not self.input_files:
-            raise SystemExit("❌ 没有找到有效的音频文件")
+            raise bsod.AudioError("❌ 没有找到有效的音频文件")
 
     def render_transition(self, canvas_prev, canvas_next, progress):
         W, H = self.width, self.height
@@ -264,7 +265,7 @@ class MultiTrackRenderer:
             wav_list.append(silent_path)
 
         if not wav_list:
-            raise SystemExit("❌ 所有文件都转换失败")
+            raise bsod.AudioError("❌ 所有文件都转换失败")
 
         merged_wav = os.path.join(tmp_dir, "merged.wav")
         list_txt = os.path.join(tmp_dir, "list.txt")
