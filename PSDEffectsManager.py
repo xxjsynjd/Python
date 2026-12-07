@@ -281,6 +281,15 @@ def layer_effects(layer):
         return []
 
 
+def effect_descriptor(effect):
+    """拿到效果底层 descriptor：1.27 叫 descriptor，1.10 叫 value。"""
+    for name in ("descriptor", "value"):
+        data = getattr(effect, name, None)
+        if data is not None:
+            return data
+    raise AttributeError("effect 没有可写的 descriptor")
+
+
 def effect_title(effect):
     return EFFECT_LABELS.get(type(effect).__name__, (type(effect).__name__, type(effect).__name__))
 
@@ -405,7 +414,7 @@ class Document:
         return True
 
     def set_effect_enabled(self, effect, value):
-        effect.descriptor[Key.Enabled] = Bool(bool(value))
+        effect_descriptor(effect)[Key.Enabled] = Bool(bool(value))
 
     def nudge_effect_opacity(self, effect, delta):
         try:
@@ -413,7 +422,7 @@ class Document:
         except Exception:  # noqa: BLE001
             current = 100.0
         value = max(0.0, min(100.0, current + delta))
-        effect.descriptor[Key.Opacity] = UnitFloat(value, Unit.Percent)
+        effect_descriptor(effect)[Key.Opacity] = UnitFloat(value, Unit.Percent)
         return value
 
     def undo_last(self):
@@ -625,7 +634,7 @@ def apply_patches(doc, args):
             if not 0 <= idx < len(fx):
                 errors.append("%s 没有第 %s 个效果" % (parts[0], parts[1]))
                 continue
-            fx[idx].descriptor[Key.Opacity] = UnitFloat(
+            effect_descriptor(fx[idx])[Key.Opacity] = UnitFloat(
                 max(0.0, min(100.0, float(parts[2]))), Unit.Percent)
             ops += 1
         except ValueError:
@@ -1162,6 +1171,10 @@ def main(argv=None):
         else:
             doc.save()
             print("已改动 %d 处，写回 %s" % (ops, args.psd))
+
+    # 只做批处理时不进 TUI（否则 ssh 无 tty 环境会直接 setupterm 报错）
+    if patches and not args.tui and not any([args.json, args.md, args.effects, args.tree]):
+        return 0
 
     if args.export:
         count = 0
