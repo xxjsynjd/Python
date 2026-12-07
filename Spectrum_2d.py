@@ -6,6 +6,7 @@
     python spectrum_2d.py song.mp3 -o out.mp4 --bands 64 --release 0.4
 """
 import argparse, math, os, shutil, subprocess, sys
+import bsod
 import numpy as np
 from PIL import Image
 
@@ -46,8 +47,12 @@ def load_audio(path):
     return np.ascontiguousarray(data, dtype=np.float32), int(sr)
 
 
-def spectrum_bands(data, sr, fps, fft_size, bands, fmin, fmax):
-    """逐帧 FFT，按对数频率分带 → (n_frames, bands) dB 矩阵"""
+def spectrum_bands(data, sr, fps, fft_size, bands, fmin, fmax, linear=False):
+    """逐帧 FFT，按频率分带 → (n_frames, bands) dB 矩阵
+
+    linear=False 对数分带(geomspace，贴合人耳听觉，默认)；
+    linear=True  线性等分带(linspace，单个频率更直观)。幅度始终为 dB。
+    """
     mono = data.mean(axis=1) if data.shape[1] > 1 else data[:, 0]
     n = len(mono)
     hop = sr / fps
@@ -56,8 +61,12 @@ def spectrum_bands(data, sr, fps, fft_size, bands, fmin, fmax):
     win = np.hanning(fft_size).astype(np.float32)
 
     freqs = np.fft.rfftfreq(fft_size, 1.0 / sr)
-    # 对数分带边界
-    edges = np.geomspace(max(fmin, 20.0), min(fmax, sr / 2 - 1), bands + 1)
+    # 频率分带边界：对数(默认) / 线性
+    lo0, hi0 = max(fmin, 20.0), min(fmax, sr / 2 - 1)
+    if linear:
+        edges = np.linspace(lo0, hi0, bands + 1)
+    else:
+        edges = np.geomspace(lo0, hi0, bands + 1)
     band_idx = []
     for k in range(bands):
         lo, hi = edges[k], edges[k + 1]
@@ -170,23 +179,25 @@ def render(norm, cfg, out_path):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("input")
-    ap.add_argument("-o", "--output", default=None)
-    ap.add_argument("--fps", type=int, default=60)
-    ap.add_argument("--width", type=int, default=1280)
-    ap.add_argument("--height", type=int, default=720)
+    ap.add_argument("input", help="输入音频文件（mp3 / wav / flac / m4a …）")
+    ap.add_argument("-o", "--output", default=None, help="输出视频文件")
+    ap.add_argument("--fps", type=int, default=60, help="视频帧率")
+    ap.add_argument("--width", type=int, default=1280, help="画面宽度（px）")
+    ap.add_argument("--height", type=int, default=720, help="画面高度（px）")
     ap.add_argument("--bands", type=int, default=64, help="频段数量（竖条数）")
-    ap.add_argument("--fft-size", type=int, default=4096)
-    ap.add_argument("--fmin", type=float, default=30.0)
-    ap.add_argument("--fmax", type=float, default=16000.0)
-    ap.add_argument("--db-min", type=float, default=-80.0)
-    ap.add_argument("--db-max", type=float, default=0.0)
-    ap.add_argument("--release", type=float, default=0.4)
-    ap.add_argument("--release-db", type=float, default=30.0)
-    ap.add_argument("--seg", type=int, default=6)
+    ap.add_argument("--fft-size", type=int, default=4096, help="FFT 窗大小（点数，自动取 2 的幂）")
+    ap.add_argument("--fmin", type=float, default=30.0, help="分析最低频率（Hz）")
+    ap.add_argument("--fmax", type=float, default=16000.0, help="分析最高频率（Hz）")
+    ap.add_argument("--linear", dest="linear", action="store_true",
+                    help="频率轴线性等分（默认对数分带，贴合人耳听觉；参考 Audition 频率标度）")
+    ap.add_argument("--db-min", type=float, default=-80.0, help="频谱归一化下限电平（dB）")
+    ap.add_argument("--db-max", type=float, default=0.0, help="频谱归一化上限电平（dB）")
+    ap.add_argument("--release", type=float, default=0.4, help="峰值回落时间（秒）")
+    ap.add_argument("--release-db", type=float, default=30.0, help="峰值指示线回落触发电平（dB）")
+    ap.add_argument("--seg", type=int, default=6, help="电平条分段刻痕数（0=不分段）")
     a = ap.parse_args()
 
-    if not FFMPEG: raise SystemExit("未找到 ffmpeg")
+    if not FFMPEG: raise bsod.CriticalSoftwareNotFoundError("未找到 ffmpeg")
     out = a.output or (os.path.splitext(os.path.basename(a.input))[0] + "_spec.mp4")
 
     print("[1/4] 读取音频", file=sys.stderr)
@@ -194,7 +205,7 @@ def main():
     print(f"      {sr} Hz, {data.shape[1]}ch, {len(data)/sr:.2f}s", file=sys.stderr)
 
     print(f"[2/4] FFT 分带 ({a.bands} bands)", file=sys.stderr)
-    spec = spectrum_bands(data, sr, a.fps, a.fft_size, a.bands, a.fmin, a.fmax)
+    spec = spectrum_bands(data, sr, a.fps, a.fft_size, a.bands, a.fmin, a.fmax, a.linear)
 
     print("[3/4] 弹道 + 归一化", file=sys.stderr)
     rel = a.release_db / a.release
@@ -210,4 +221,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import bsod
+    bsod.install()
+    bsod.guard(main)
