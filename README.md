@@ -36,6 +36,25 @@
 | `LyricsDisplayAI.py` | 读取LRC，用Whisper逐字对齐，唱到哪弹哪；无歌词时画面等宽红字报错 `fatal: Unable to read ID3 tag: No Lyrics` |
 | `GenerateAll.py` | 一首歌，一键跑全套 |
 
+### PSD 图层与效果管理
+
+| 脚本 | 功能 |
+|---|---|
+| `PSDEffectsManager.py` | PSD 图层与图层效果管理器：图层树 / 显隐 / 不透明度 / 混合模式可改；图层效果（投影、内阴影、外发光、内发光、描边、斜面和浮雕、颜色·渐变·图案叠加、光泽）可读、可开关、可调不透明度，改完写回 PSD。curses TUI + 无头 CLI（`--tree` / `--effects` / `--json` / `--md` / `--export`）；`--demo` 生成一份带效果的示例 PSD |
+
+```bash
+pip install psd-tools pillow
+
+PSDEffectsManager.py 文件.psd                        # TUI：键盘改图层、f 进效果面板
+PSDEffectsManager.py 文件.psd --effects              # 只看每层效果明细
+PSDEffectsManager.py 文件.psd --fx-off "Red Circle=1" --out 副本.psd
+PSDEffectsManager.py 文件.psd --export 输出目录       # 每层导出 PNG
+PSDEffectsManager.py --demo 演示.psd                  # 造带投影/描边的示例
+```
+
+TUI：`↑↓` 移动 · `空格` 显隐 · `[ ]` 不透明度 · `b` 混合模式 · `n` 改名 · `f` 效果面板 · `x/X` 导出 · `w/W` 保存/另存 · `u` 撤销 · `/` 筛选 · `?` 帮助。  
+边界：效果能读能改开关与透明度并回写，但不能新增/删除效果，也不做逐项渲染预览。
+
 ---
 
 ## 安装
