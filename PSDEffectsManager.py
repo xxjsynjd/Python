@@ -70,7 +70,14 @@ import unicodedata
 try:
     from psd_tools import PSDImage
     from psd_tools.constants import BlendMode, Tag
-    from psd_tools.psd.descriptor import Bool, Descriptor, Integer, UnitFloat
+    from psd_tools.psd.descriptor import (
+        Bool,
+        Descriptor,
+        Double,
+        Enumerated,
+        Integer,
+        UnitFloat,
+    )
     from psd_tools.terminology import Key, Unit
 except ImportError:  # pragma: no cover
     print("缺少依赖 psd-tools：\n    pip install psd-tools pillow")
@@ -660,32 +667,67 @@ def _fx_target(doc, spec):
     return layer, idx, None
 
 
-def build_demo(path):
-    """造一份带图层效果的示例 PSD，方便没素材时先玩起来。"""
+def _demo_canvas(width, height):
     from PIL import Image, ImageDraw
 
+    canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+    draw.ellipse([220, 200, 520, 500], fill=(80, 160, 255, 190))
+    draw.ellipse([60, 60, 340, 340], fill=(255, 90, 90, 220))
+    return canvas
+
+
+def _add_pixel_layer(psd, image, name, opacity):
+    """psd-tools 1.27 有 create_pixel_layer，1.10 没有 → 降级为单层文档。"""
+    if hasattr(psd, "create_pixel_layer"):
+        return psd.create_pixel_layer(image, name=name, opacity=opacity)
+    return None
+
+
+def build_demo(path):
+    """造一份带图层效果的示例 PSD，方便没素材时先玩起来。"""
     width, height = 800, 600
     psd = PSDImage.new("RGBA", (width, height))
+    red = _add_pixel_layer(psd, _demo_canvas(width, height), "Red Circle", 85)
+    if red is None:
+        # 老版本 psd-tools：直接拿合成图建单层文档，效果照样能挂上去
+        psd = PSDImage.frompil(_demo_canvas(width, height))
+        red = psd[0]
+        red.name = "Red Circle"
 
-    def circle(size, origin, color):
-        canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(canvas)
-        draw.ellipse([origin[0], origin[1], origin[0] + size, origin[1] + size], fill=color)
-        return canvas
+    # 给图层挂两个效果：投影 + 描边（Photoshop 的 'lfx2' 描述符结构）。
+    # 参数要写全：只给 enab/present 的“空壳效果”，读得出来但渲染器画不出东西，
+    # 描边少了 PntT（填充类型）甚至会直接抛 AttributeError。
+    def color(r, g, b):
+        return Descriptor({b"Rd  ": Double(r), b"Grn ": Double(g), b"Bl  ": Double(b)})
 
-    red = psd.create_pixel_layer(circle(280, (60, 60), (255, 90, 90, 220)), name="Red Circle", opacity=85)
-    blue = psd.create_pixel_layer(circle(300, (220, 200), (80, 160, 255, 190)), name="Blue Circle", opacity=70)
-    group = psd.create_group([blue], name="Shapes")
+    drop_shadow = Descriptor({
+        b"present": Bool(True), b"enab": Bool(True),
+        b"Md  ": Enumerated(b"BlnM", b"Nrml"),          # 混合模式：正常
+        b"Clr ": color(0, 0, 0),                        # 阴影颜色
+        b"Opct": UnitFloat(75, Unit.Percent),
+        b"uglg": Bool(True),                            # 使用全局光
+        b"lagl": UnitFloat(120, Unit.Angle),            # 光源角度
+        b"Dstn": UnitFloat(20, Unit.Pixels),            # 偏移距离
+        b"Sz  ": UnitFloat(15, Unit.Pixels),            # 模糊大小
+        b"Ckmt": UnitFloat(0, Unit.Pixels),             # 杂色
+        b"AntA": Bool(True), b"layerConceals": Bool(True),
+    })
+    drop_shadow.classID = b"DrSh"
 
-    # 给 Red Circle 挂两个效果：投影 + 描边（Photoshop 的 'lfx2' 描述符结构）
-    def effect(klass, opacity):
-        desc = Descriptor({b"present": Bool(True), b"enab": Bool(True),
-                           b"Opct": UnitFloat(opacity, Unit.Percent)})
-        desc.classID = klass
-        return desc
+    stroke = Descriptor({
+        b"present": Bool(True), b"enab": Bool(True),
+        b"Md  ": Enumerated(b"BlnM", b"Nrml"),
+        b"PntT": Enumerated(b"FrFl", b"SClr"),          # 填充类型：纯色（缺这行会崩）
+        b"Styl": Enumerated(b"FStl", b"Otsd"),           # 位置：外部
+        b"Clr ": color(255, 60, 60),
+        b"Opct": UnitFloat(80, Unit.Percent),
+        b"Sz  ": UnitFloat(6, Unit.Pixels),
+    })
+    stroke.classID = b"FrFX"
 
     fx = Descriptor({b"Vrsn": Integer(1), b"masterFXSwitch": Bool(True),
-                     b"DrSh": effect(b"DrSh", 75), b"FrFX": effect(b"FrFX", 60)})
+                     b"DrSh": drop_shadow, b"FrFX": stroke})
     red.tagged_blocks.set_data(Tag.OBJECT_BASED_EFFECTS_LAYER_INFO, fx)
 
     psd.save(path)
