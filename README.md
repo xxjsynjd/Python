@@ -403,8 +403,6 @@ QQ频道号：疑难解答访问台、Termux交流社区
 
 ## 纪念
 
-用这套工具为《天使的翅膀》生成的频谱可视化：
-
-https://github.com/user-attachments/assets/f84b497b-c3e1-4f08-9d81-465fba707602
-
+用这套工具为《天使的翅膀》生成的频谱可视化：  
+https://github.com/user-attachments/assets/f84b497b-c3e1-4f08-9d81-465fba707602  
 祝大家使用得愉快！喝水不忘挖井人，用这东西绝对不能忘了我沈诗淳！
